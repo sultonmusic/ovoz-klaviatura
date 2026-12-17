@@ -3,6 +3,8 @@
 Android uchun ovozli klaviatura: mikrofonni bosing, gapiring — so‘zlar matn maydoniga o‘zi yoziladi.
 Nutqni aniqlash butunlay telefonda ishlaydi ([tinyasr](https://github.com/dkaraush/tinyasr)), internet kerak emas.
 
+**So‘z takliflari:** yozayotgan so‘zingiz to‘ldiriladi va keyingi so‘z taklif qilinadi; klaviatura siz ishlatgan so‘zlarni o‘rganib boradi.
+
 **Tillar:** O‘zbek (lotin), Ўзбек (кирилл), Тоҷикӣ, Русский, English — ham ovoz, ham oddiy yozish tugmalari.
 
 ## APK olish
@@ -20,5 +22,7 @@ rustup target add aarch64-linux-android
 scripts/build-engine.sh          # dvigatel + modellar
 gradle assembleRelease           # Android SDK 34, NDK 27, CMake 3.22.1
 ```
+
+Lug‘atlar: [uzb-frequent-words](https://github.com/kaharjan/uzb-frequent-words) (GPL-3.0), [Uzbek-Corpus-Sample](https://github.com/elmurod1202/Uzbek-Corpus-Sample) (CC BY 4.0), [uniparser-grammar-tajik](https://github.com/timarkh/uniparser-grammar-tajik) (MIT), [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) — `scripts/build-dicts.py`.
 
 Litsenziya: GPL-3.0-or-later (tinyasr va uning modellaridan meros).

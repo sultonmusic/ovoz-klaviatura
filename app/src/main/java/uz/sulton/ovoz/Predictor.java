@@ -1,0 +1,419 @@
+package uz.sulton.ovoz;
+
+import android.content.Context;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Word suggestions for one language: completes the word being typed and
+ * guesses the next one. Starts from a bundled frequency list (assets/dict)
+ * and learns the words and word pairs the person actually uses.
+ */
+public final class Predictor {
+
+    private static final String TAG = "ovoz";
+    public static final String START = "<s>";
+    private static final int USER_BOOST = 60_000;
+
+    private static final Map<Lang, Predictor> CACHE = new HashMap<>();
+
+    /** Returns the loaded predictor, or null while it is still loading (then calls ready on the main thread). */
+    public static synchronized Predictor get(Context context, Lang lang, Runnable ready) {
+        Predictor p = CACHE.get(lang);
+        if (p != null) {
+            return p.loaded ? p : null;
+        }
+        final Predictor np = new Predictor(lang);
+        CACHE.put(lang, np);
+        final Context app = context.getApplicationContext();
+        new Thread(() -> {
+            np.load(app);
+            np.loaded = true;
+            if (ready != null) {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(ready);
+            }
+        }, "ovoz-dict-" + lang.name()).start();
+        return null;
+    }
+
+    public static synchronized void saveAll() {
+        for (Predictor p : CACHE.values()) {
+            if (p.loaded) {
+                p.save();
+            }
+        }
+    }
+
+    private final Lang lang;
+    private volatile boolean loaded;
+
+    private String[] keys = new String[0];   // normalized, sorted
+    private String[] words = new String[0];  // as written
+    private int[] scores = new int[0];
+    private final Map<String, List<Pair>> pairs = new HashMap<>();
+
+    // learned
+    private final Map<String, Integer> userWords = new HashMap<>();
+    private final Map<String, Map<String, Integer>> userPairs = new HashMap<>();
+    private File userFile;
+    private boolean dirty;
+
+    private static final class Pair {
+        final String word;
+        final int count;
+
+        Pair(String word, int count) {
+            this.word = word;
+            this.count = count;
+        }
+    }
+
+    private Predictor(Lang lang) {
+        this.lang = lang;
+    }
+
+    // ---- loading / saving -------------------------------------------------
+
+    private void load(Context c) {
+        ArrayList<String[]> rows = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                c.getAssets().open("dict/" + lang.name() + ".words"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                int t = line.indexOf('\t');
+                if (t > 0) {
+                    rows.add(new String[]{norm(line.substring(0, t)), line.substring(0, t), line.substring(t + 1)});
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "no word list for " + lang, e);
+        }
+        Collections.sort(rows, (a, b) -> a[0].compareTo(b[0]));
+        int n = rows.size();
+        String[] k = new String[n];
+        String[] w = new String[n];
+        int[] s = new int[n];
+        for (int i = 0; i < n; i++) {
+            k[i] = rows.get(i)[0];
+            w[i] = rows.get(i)[1];
+            try {
+                s[i] = Integer.parseInt(rows.get(i)[2].trim());
+            } catch (NumberFormatException e) {
+                s[i] = 1;
+            }
+        }
+        keys = k;
+        words = w;
+        scores = s;
+
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                c.getAssets().open("dict/" + lang.name() + ".pairs"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String[] p = line.split("\t");
+                if (p.length == 3) {
+                    List<Pair> l = pairs.get(p[0]);
+                    if (l == null) {
+                        l = new ArrayList<>(4);
+                        pairs.put(p[0], l);
+                    }
+                    if (l.size() < 12) {
+                        l.add(new Pair(p[1], Integer.parseInt(p[2])));
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // only some languages ship word pairs
+        }
+
+        userFile = new File(c.getFilesDir(), "learned-" + lang.name() + ".tsv");
+        if (userFile.isFile()) {
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(userFile), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String[] p = line.split("\t");
+                    if (p.length == 2) {
+                        userWords.put(p[0], Integer.parseInt(p[1]));
+                    } else if (p.length == 3) {
+                        pairMap(p[0]).put(p[1], Integer.parseInt(p[2]));
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "learned words unreadable", e);
+            }
+        }
+    }
+
+    private synchronized void save() {
+        if (!dirty || userFile == null) {
+            return;
+        }
+        dirty = false;
+        File tmp = new File(userFile.getPath() + ".tmp");
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
+            for (Map.Entry<String, Integer> e : userWords.entrySet()) {
+                w.write(e.getKey() + "\t" + e.getValue() + "\n");
+            }
+            for (Map.Entry<String, Map<String, Integer>> e : userPairs.entrySet()) {
+                for (Map.Entry<String, Integer> f : e.getValue().entrySet()) {
+                    w.write(e.getKey() + "\t" + f.getKey() + "\t" + f.getValue() + "\n");
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "could not save learned words", e);
+            return;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        tmp.renameTo(userFile);
+    }
+
+    private Map<String, Integer> pairMap(String prev) {
+        Map<String, Integer> m = userPairs.get(prev);
+        if (m == null) {
+            m = new HashMap<>();
+            userPairs.put(prev, m);
+        }
+        return m;
+    }
+
+    // ---- learning -----------------------------------------------------------
+
+    /** Remembers that {@code word} was written after {@code prev} (START at a sentence start, or null). */
+    public synchronized void learn(String prev, String word) {
+        if (word == null) {
+            return;
+        }
+        String w = word.toLowerCase(Locale.ROOT);
+        if (w.isEmpty() || w.length() > 40 || !Character.isLetter(w.charAt(0))) {
+            return;
+        }
+        Integer c = userWords.get(w);
+        userWords.put(w, c == null ? 1 : c + 1);
+        if (prev != null) {
+            String p = prev.equals(START) ? START : prev.toLowerCase(Locale.ROOT);
+            Map<String, Integer> m = pairMap(p);
+            Integer pc = m.get(w);
+            m.put(w, pc == null ? 1 : pc + 1);
+        }
+        dirty = true;
+    }
+
+    /** Learns every word of a dictated or pasted text. */
+    public void learnText(String text) {
+        String prev = START;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i <= text.length(); i++) {
+            char ch = i < text.length() ? text.charAt(i) : ' ';
+            if (isWordChar(ch)) {
+                cur.append(ch);
+                continue;
+            }
+            if (cur.length() > 0) {
+                learn(prev, cur.toString());
+                prev = cur.toString();
+                cur.setLength(0);
+            }
+            if (ch == '.' || ch == '!' || ch == '?' || ch == '\n') {
+                prev = START;
+            }
+        }
+    }
+
+    // ---- suggestions ----------------------------------------------------------
+
+    /** Up to n words starting with {@code prefix}, best first, cased like the prefix. */
+    public synchronized List<String> complete(String prefix, String prev, int n) {
+        String key = norm(prefix);
+        Map<String, Integer> score = new HashMap<>();
+        Map<String, String> shown = new HashMap<>();
+        Map<String, Integer> next = nextCounts(prev);
+
+        int lo = lowerBound(key);
+        for (int i = lo, seen = 0; i < keys.length && seen < 20000; i++, seen++) {
+            if (!keys[i].startsWith(key)) {
+                break;
+            }
+            int s = scores[i];
+            Integer u = userWords.get(words[i]);
+            if (u != null) {
+                s += USER_BOOST * Math.min(u, 20);
+            }
+            Integer b = next.get(words[i]);
+            if (b != null) {
+                s += 200_000 + b * 2_000;
+            }
+            if (keys[i].length() == key.length()) {
+                s += 50_000; // the exact word typed so far
+            }
+            put(score, shown, keys[i], words[i], s);
+        }
+        for (Map.Entry<String, Integer> e : userWords.entrySet()) {
+            String k = norm(e.getKey());
+            // a word that is not in the list shows up once it was written twice
+            if (k.startsWith(key) && !score.containsKey(k) && e.getValue() >= 2) {
+                Integer b = next.get(e.getKey());
+                put(score, shown, k, e.getKey(),
+                        USER_BOOST * Math.min(e.getValue(), 20) + (b == null ? 0 : 200_000 + b * 2_000));
+            }
+        }
+        List<String> best = top(score, n);
+        List<String> out = new ArrayList<>(best.size());
+        for (String k : best) {
+            out.add(matchCase(shown.get(k), prefix));
+        }
+        return out;
+    }
+
+    /** Up to n likely next words after {@code prev}. */
+    public synchronized List<String> predict(String prev, boolean capitalize, int n) {
+        Map<String, Integer> next = nextCounts(prev);
+        List<String> best = top(next, n);
+        if (best.isEmpty() && START.equals(prev)) {
+            for (int i = 0; i < Math.min(n, 3); i++) {
+                String w = mostFrequent(i);
+                if (w != null) {
+                    best.add(w);
+                }
+            }
+        }
+        List<String> out = new ArrayList<>(best.size());
+        for (String w : best) {
+            out.add(capitalize ? capitalizeFirst(w) : w);
+        }
+        return out;
+    }
+
+    private Map<String, Integer> nextCounts(String prev) {
+        Map<String, Integer> m = new HashMap<>();
+        if (prev == null) {
+            return m;
+        }
+        String p = prev.equals(START) ? START : prev.toLowerCase(Locale.ROOT);
+        List<Pair> l = pairs.get(p);
+        if (l != null) {
+            for (Pair x : l) {
+                m.put(x.word, x.count);
+            }
+        }
+        Map<String, Integer> u = userPairs.get(p);
+        if (u != null) {
+            for (Map.Entry<String, Integer> e : u.entrySet()) {
+                Integer c = m.get(e.getKey());
+                m.put(e.getKey(), (c == null ? 0 : c) + 40 * e.getValue());
+            }
+        }
+        return m;
+    }
+
+    private String[] frequent;
+
+    private String mostFrequent(int i) {
+        if (frequent == null) {
+            Integer[] idx = new Integer[words.length];
+            for (int j = 0; j < idx.length; j++) {
+                idx[j] = j;
+            }
+            Arrays.sort(idx, (a, b) -> scores[b] - scores[a]);
+            frequent = new String[Math.min(5, idx.length)];
+            for (int j = 0; j < frequent.length; j++) {
+                frequent[j] = words[idx[j]];
+            }
+        }
+        return i < frequent.length ? frequent[i] : null;
+    }
+
+    // ---- helpers ------------------------------------------------------------------
+
+    private static void put(Map<String, Integer> score, Map<String, String> shown, String k, String w, int s) {
+        Integer old = score.get(k);
+        if (old == null || old < s) {
+            score.put(k, s);
+            shown.put(k, w);
+        }
+    }
+
+    private static List<String> top(Map<String, Integer> m, int n) {
+        List<Map.Entry<String, Integer>> l = new ArrayList<>(m.entrySet());
+        Collections.sort(l, (a, b) -> b.getValue() - a.getValue());
+        List<String> out = new ArrayList<>(n);
+        for (int i = 0; i < l.size() && out.size() < n; i++) {
+            out.add(l.get(i).getKey());
+        }
+        return out;
+    }
+
+    private int lowerBound(String key) {
+        int lo = 0;
+        int hi = keys.length;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (keys[mid].compareTo(key) < 0) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    /** Lower case, every apostrophe-like mark the same. */
+    public static String norm(String s) {
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (isApostrophe(c)) {
+                b.append('\'');
+            } else {
+                b.append(Character.toLowerCase(c));
+            }
+        }
+        return b.toString();
+    }
+
+    public static boolean isApostrophe(char c) {
+        return c == '\'' || c == '\u2018' || c == '\u2019' || c == '\u02bb' || c == '\u02bc' || c == '`';
+    }
+
+    public static boolean isWordChar(char c) {
+        return Character.isLetter(c) || isApostrophe(c);
+    }
+
+    private static String matchCase(String w, String typed) {
+        if (typed.isEmpty() || !Character.isUpperCase(typed.charAt(0))) {
+            return w;
+        }
+        boolean allCaps = typed.length() > 1;
+        for (int i = 0; i < typed.length(); i++) {
+            char c = typed.charAt(i);
+            if (Character.isLetter(c) && !Character.isUpperCase(c)) {
+                allCaps = false;
+                break;
+            }
+        }
+        return allCaps ? w.toUpperCase(Locale.ROOT) : capitalizeFirst(w);
+    }
+
+    static String capitalizeFirst(String w) {
+        if (w.isEmpty()) {
+            return w;
+        }
+        return w.substring(0, 1).toUpperCase(Locale.ROOT) + w.substring(1);
+    }
+}
