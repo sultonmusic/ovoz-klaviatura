@@ -73,6 +73,25 @@ jobs:
           cp LICENSE "$d/LICENSE.txt"
           ls -la "$d" "$d/models"
 
+      - name: Sinov (selftest, Windows'da haqiqiy ishga tushirish)
+        continue-on-error: true
+        run: |
+          git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/ggerganov/whisper.cpp wcpp
+          git -C wcpp sparse-checkout set --no-cone /samples/jfk.wav
+          git -C wcpp checkout -q
+          export APPDATA="$(pwd -W)/appdata"
+          d=dist/OvozKlaviatura
+          rc=0
+          for t in "en-ru-uk.tzf en" "uz.tzf uz-Latn" "tg.tzf tg"; do
+            set -- $t
+            "$d/OvozKlaviatura.exe" --selftest "$1" "$2" wcpp/samples/jfk.wav; e=$?
+            echo "::notice title=selftest $1 $2::exit $e"
+            [ "$1" = "en-ru-uk.tzf" ] && [ $e -ne 0 ] && rc=1
+          done
+          tail -n 40 appdata/OvozKlaviatura/log.txt | while IFS= read -r l; do echo "::notice title=log::$l"; done
+          [ -s appdata/OvozKlaviatura/stderr.txt ] && tail -n 20 appdata/OvozKlaviatura/stderr.txt | while IFS= read -r l; do echo "::warning title=stderr::$l"; done
+          exit $rc
+
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path dist/OvozKlaviatura -DestinationPath OvozKlaviatura-Windows.zip

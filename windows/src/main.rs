@@ -914,7 +914,65 @@ fn models_dir() -> PathBuf {
     dir.join("models")
 }
 
+/// `--selftest PACK CODE FILE.wav`: no window, no microphone. The WAV goes through the same
+/// resampler and engine as the microphone would (as 48 kHz stereo, 10 ms at a time) and the
+/// result is written to the log. Exit code 0 when some text came out.
+fn selftest(args: &[String]) -> i32 {
+    let (pack, code, wav) = (&args[2], &args[3], &args[4]);
+    log::log(&format!("selftest {pack} {code} {wav}"));
+    let b = match std::fs::read(wav) {
+        Ok(b) => b,
+        Err(e) => {
+            log::log(&format!("selftest: wav: {e}"));
+            return 2;
+        }
+    };
+    let rate = u32::from_le_bytes([b[24], b[25], b[26], b[27]]);
+    let mut i = 12;
+    while &b[i..i + 4] != b"data" {
+        i += 8 + u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
+    }
+    let pcm: Vec<f32> = b[i + 8..].chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+    let n48 = (pcm.len() as u64 * 48000 / rate as u64) as usize;
+    let mut mono48: Vec<f32> = (0..n48).map(|k| pcm[(k as u64 * rate as u64 / 48000) as usize]).collect();
+    mono48.extend(std::iter::repeat(0.0).take(96000));
+    let (tx, rx) = channel();
+    let eng = engine::spawn(models_dir(), false, move |o| {
+        let _ = tx.send(o);
+    });
+    let _ = eng.send(Cmd::Start { pack: pack.clone(), code: code.clone() });
+    let mut rs = audio::Resampler::new(48000);
+    for f in mono48.chunks(480) {
+        for c in rs.feed(f) {
+            let _ = eng.send(Cmd::Audio(c));
+        }
+    }
+    let _ = eng.send(Cmd::Stop);
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(300)) {
+            Ok(Out::Final(t)) => {
+                log::log(&format!("selftest result: «{t}»"));
+                return if t.is_empty() { 1 } else { 0 };
+            }
+            Ok(Out::Error(e)) => {
+                log::log(&format!("selftest error: {e}"));
+                return 3;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                log::log("selftest: no answer");
+                return 4;
+            }
+        }
+    }
+}
+
 fn main() {
+    log::install_crash_logging();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 5 && args[1] == "--selftest" {
+        std::process::exit(selftest(&args));
+    }
     std::panic::set_hook(Box::new(|info| {
         log::log(&format!("PANIC: {info}"));
         let t = wide(&format!("Ovoz Klaviatura xato bilan to‘xtadi:\n{info}\n\nJurnal: {}", log::path().display()));

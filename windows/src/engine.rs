@@ -44,6 +44,7 @@ pub fn spawn(models_dir: PathBuf, auto_stop: bool, notify: impl Fn(Out) + Send +
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("tinyasr".into())
+        .stack_size(64 << 20)
         .spawn(move || run(models_dir, auto_stop, rx, notify))
         .expect("engine thread");
     tx
@@ -56,6 +57,7 @@ struct Live {
     started: Instant,
     last_change: Instant,
     any_text: bool,
+    logged_first: bool,
 }
 
 fn run(dir: PathBuf, auto_stop: bool, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
@@ -99,7 +101,9 @@ fn run(dir: PathBuf, auto_stop: bool, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
                     clock: Some(Box::new(move || t0.elapsed().as_secs_f64())),
                     ..Options::default()
                 };
+                crate::log::log("session new");
                 let session = Session::new(m, &[code.as_str()], opt);
+                crate::log::log("session ready");
                 let now = Instant::now();
                 live = Some(Live {
                     session,
@@ -108,13 +112,21 @@ fn run(dir: PathBuf, auto_stop: bool, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
                     started: now,
                     last_change: now,
                     any_text: false,
+                    logged_first: false,
                 });
                 notify(Out::Listening);
             }
             Cmd::Audio(pcm) => {
                 let mut stop = false;
                 if let Some(l) = live.as_mut() {
+                    if !l.logged_first {
+                        crate::log::log("first audio chunk");
+                    }
                     let ev = l.session.push(&pcm);
+                    if !l.logged_first {
+                        crate::log::log("first chunk decoded");
+                        l.logged_first = true;
+                    }
                     if apply(l, ev, &notify) {
                         l.last_change = Instant::now();
                     }
@@ -141,9 +153,12 @@ fn run(dir: PathBuf, auto_stop: bool, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
 }
 
 fn load(dir: &PathBuf, pack: &str) -> Result<Models, String> {
+    crate::log::log(&format!("loading {pack}"));
     let asr = std::fs::read(dir.join(pack)).map_err(|_| format!("model topilmadi: models\\{pack}"))?;
     let vad = std::fs::read(dir.join("silero_vad.onnx")).map_err(|_| "model topilmadi: models\\silero_vad.onnx".to_string())?;
+    crate::log::log(&format!("read {} + {} bytes", asr.len(), vad.len()));
     let mut m = Models::load(Files { asr: &asr, vad: &vad }).map_err(|e| format!("model yuklanmadi: {e}"))?;
+    crate::log::log("models parsed");
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
     m.set_threads(threads);
     crate::log::log(&format!("model {pack} loaded, {threads} threads"));

@@ -96,6 +96,13 @@ fn capture(running: Arc<AtomicBool>, level: Arc<AtomicU32>, engine: Sender<Cmd>)
     let channels = cfg.channels() as usize;
     let rate = cfg.sample_rate().0;
     let format = cfg.sample_format();
+    crate::log::log(&format!(
+        "mic: {} · {} Hz · {} ch · {:?}",
+        device.name().unwrap_or_default(),
+        rate,
+        channels,
+        format
+    ));
     let config: cpal::StreamConfig = cfg.into();
 
     let mut rs = Resampler::new(rate);
@@ -134,6 +141,7 @@ fn capture(running: Arc<AtomicBool>, level: Arc<AtomicU32>, engine: Sender<Cmd>)
     }
     .map_err(|e| format!("mikrofon ochilmadi: {e}"))?;
     stream.play().map_err(|e| format!("mikrofon ishga tushmadi: {e}"))?;
+    crate::log::log("mic stream playing");
     while running.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
