@@ -46,6 +46,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    env:
+      MSYS_NO_PATHCONV: '1'   # keep git sparse-checkout paths like /Cargo.toml as they are
     defaults:
       run:
         shell: bash
@@ -53,7 +55,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: tinyasr manbasi va modellari
-        run: scripts/build-engine.sh --fetch-only
+        run: |
+          scripts/build-engine.sh --fetch-only
+          ls third_party/tinyasr third_party/tinyasr/models
 
       - name: Windows dasturini yasash
         run: cargo build --release --manifest-path windows/Cargo.toml
