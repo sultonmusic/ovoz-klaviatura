@@ -1,0 +1,52 @@
+name: APK yasash
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Android SDK paketlari
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: tinyasr dvigateli va modellari
+        run: scripts/build-engine.sh
+
+      - name: APK yasash
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk OvozKlaviatura.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OvozKlaviatura-apk
+          path: OvozKlaviatura.apk
+
+      - name: Releases sahifasiga joylash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v1.0.${{ github.run_number }}"
+          gh release create "$tag" OvozKlaviatura.apk \
+            --title "Ovoz Klaviatura $tag" \
+            --notes "Telefonga o‘rnatish uchun OvozKlaviatura.apk faylini yuklab oling (Android 8+, arm64)." \
+            --latest

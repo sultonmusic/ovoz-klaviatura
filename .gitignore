@@ -1,0 +1,8 @@
+.gradle/
+build/
+local.properties
+third_party/
+app/src/main/cpp/prebuilt/
+app/src/main/assets/models/
+*.iml
+.idea/
