@@ -7,7 +7,8 @@ set -euo pipefail
 REV="fcb04d3b46fde69a6f73461a75567f94d613f0f9"
 PACKS="uz tg en-ru-uk"
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# On Windows (Git Bash) use a D:/... path: native git does not understand /d/...
+root="$(cd "$(dirname "$0")/.." && (pwd -W 2>/dev/null || pwd))"
 src="$root/third_party/tinyasr"
 out="$root/app/src/main/cpp/prebuilt/arm64-v8a"
 assets="$root/app/src/main/assets/models"
