@@ -1,0 +1,22 @@
+OVOZ KLAVIATURA — Windows
+
+Gapiring — so‘zlar siz yozayotgan istalgan dasturga (Word, Telegram, brauzer...) yoziladi.
+Ovozni aniqlash shu kompyuterning o‘zida ishlaydi, internet kerak emas.
+
+ISHGA TUSHIRISH
+1. Zip faylni oching va "OvozKlaviatura" papkasini istalgan joyga chiqaring
+   (masalan, Hujjatlar). "models" papkasi .exe yonida turishi shart.
+2. OvozKlaviatura.exe ni ishga tushiring. Windows "Noma'lum nashriyot" deb ogohlantirsa:
+   "Подробнее / Batafsil" -> "Выполнить в любом случае / Baribir ishga tushirish".
+3. Ekran pastida qora panel chiqadi, soat yonida esa mikrofon belgisi.
+
+ISHLATISH
+- Yozmoqchi bo‘lgan joyga bosing (masalan, Telegram'dagi xabar maydoni).
+- Paneldagi mikrofonni bosing yoki Ctrl+Shift+Space ni bosing va gapiring.
+- To‘xtatish: yana bosing (yoki 4 soniya jim turing).
+- Til: paneldagi til tugmasi. Tarjima: "Tarjima" tugmasi (EN, RU, UZ, TJ) — gapirganingiz
+  tarjima qilinib yoziladi (tarjima uchun internet kerak).
+- "—" panelni yashiradi; soat yonidagi belgini bosib qaytarasiz.
+- O‘ng tugma -> menyu: "Windows bilan birga ishga tushirish", "Chiqish".
+
+Nutqni aniqlash: tinyasr (github.com/dkaraush/tinyasr), GPL-3.0.

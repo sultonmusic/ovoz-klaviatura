@@ -1,0 +1,50 @@
+[package]
+name = "ovoz-klaviatura"
+version = "1.0.0"
+edition = "2021"
+description = "Ovoz Klaviatura for Windows: offline voice typing into any app (tinyasr)"
+license = "GPL-3.0-or-later"
+build = "build.rs"
+
+[dependencies]
+tinyasr = { path = "../third_party/tinyasr" }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

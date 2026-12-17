@@ -25,6 +25,11 @@ for p in $PACKS; do sparse="$sparse
 git -C "$src" sparse-checkout set --no-cone $sparse
 git -C "$src" checkout -q --detach "$REV"
 
+if [ "${1:-}" = "--fetch-only" ]; then
+    echo "tinyasr $REV fetched"
+    exit 0
+fi
+
 rustup target add aarch64-linux-android
 cargo build --manifest-path "$src/Cargo.toml" --release --features c-api --target aarch64-linux-android
 

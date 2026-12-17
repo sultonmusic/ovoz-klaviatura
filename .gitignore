@@ -6,3 +6,4 @@ app/src/main/cpp/prebuilt/
 app/src/main/assets/models/
 *.iml
 .idea/
+windows/target/

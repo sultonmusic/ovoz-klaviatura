@@ -1,4 +1,4 @@
-name: APK yasash
+name: Yasash (Android + Windows)
 
 on:
   push:
@@ -41,15 +41,59 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OvozKlaviatura-apk
+          name: apk
           path: OvozKlaviatura.apk
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: tinyasr manbasi va modellari
+        run: scripts/build-engine.sh --fetch-only
+
+      - name: Windows dasturini yasash
+        run: cargo build --release --manifest-path windows/Cargo.toml
+
+      - name: Papkani tayyorlash
+        run: |
+          d=dist/OvozKlaviatura
+          mkdir -p "$d/models"
+          cp windows/target/release/ovoz-klaviatura.exe "$d/OvozKlaviatura.exe"
+          for p in uz tg en-ru-uk; do gzip -dc third_party/tinyasr/models/$p.tzf.gz > "$d/models/$p.tzf"; done
+          gzip -dc third_party/tinyasr/models/silero_vad.onnx.gz > "$d/models/silero_vad.onnx"
+          cp windows/O_QING.txt "$d/O‘QING.txt"
+          cp LICENSE "$d/LICENSE.txt"
+          ls -la "$d" "$d/models"
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/OvozKlaviatura -DestinationPath OvozKlaviatura-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: OvozKlaviatura-Windows.zip
+
+  release:
+    needs: [apk, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
 
       - name: Releases sahifasiga joylash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v1.2.${{ github.run_number }}"
-          gh release create "$tag" OvozKlaviatura.apk \
+          tag="v1.3.${{ github.run_number }}"
+          gh release create "$tag" out/OvozKlaviatura.apk out/OvozKlaviatura-Windows.zip \
+            --repo "${{ github.repository }}" \
             --title "Ovoz Klaviatura $tag" \
-            --notes "Telefonga o‘rnatish uchun OvozKlaviatura.apk faylini yuklab oling (Android 8+, arm64)." \
+            --notes "Android: OvozKlaviatura.apk (Android 8+, arm64). Windows: OvozKlaviatura-Windows.zip — oching, papkani chiqarib, OvozKlaviatura.exe ni ishga tushiring (Windows 10/11, 64-bit)." \
             --latest
