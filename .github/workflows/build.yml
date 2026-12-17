@@ -48,7 +48,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v1.1.${{ github.run_number }}"
+          tag="v1.2.${{ github.run_number }}"
           gh release create "$tag" OvozKlaviatura.apk \
             --title "Ovoz Klaviatura $tag" \
             --notes "Telefonga o‘rnatish uchun OvozKlaviatura.apk faylini yuklab oling (Android 8+, arm64)." \

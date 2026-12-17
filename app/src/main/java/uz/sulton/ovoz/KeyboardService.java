@@ -2,15 +2,20 @@ package uz.sulton.ovoz;
 
 import android.Manifest;
 import android.animation.ValueAnimator;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.inputmethodservice.InputMethodService;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -24,9 +29,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputContentInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -35,22 +44,34 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Ovoz Klaviatura: a typing keyboard with word suggestions on top, and a
- * voice panel (speak — the words appear in the text field as you talk).
- * Languages: O‘zbek (lotin, кирилл), Тоҷикӣ, Русский, English.
+ * Ovoz Klaviatura, laid out like Gboard: a top bar with the tools button on the
+ * left, word suggestions (or a fresh copy / screenshot to paste) in the middle
+ * and the microphone on the right; letters; and ?123 · ☺, · 🌐 · space · . · enter.
  */
 public class KeyboardService extends InputMethodService implements Recognizer.Listener {
 
     static final String PREFS = "ovoz";
     static final String KEY_LANG = "lang";
+    private static final String KEY_TR = "translate_to"; // "" = no translation
 
     private static final int ROW_DP = 54;
-    private static final int STRIP_DP = 46;
+    private static final int STRIP_DP = 48;
+    private static final long FRESH_MS = 90_000;
 
-    private enum Mode { LETTERS, SYMBOLS, VOICE, LANGS }
+    private enum Mode { LETTERS, SYMBOLS, VOICE, LANGS, TOOLS, CLIPBOARD, SHOTS, EMOJI }
+
+    private static final String[] EMOJI = (
+            "😀 😂 🤣 😊 😍 🥰 😘 😎 🤔 😅 😭 😢 😡 🥺 😴 🤗 🙏 👍 👎 👏 🙌 💪 🤝 👋 ✌️ 👌 ❤️ 🧡 💛 💚 "
+                    + "💙 💜 🖤 🤍 💔 💯 🔥 ✨ 🎉 🎁 🌹 🌸 ☀️ 🌙 ⭐ ⚡ ☔ ❄️ 🍎 🍉 🍕 🍔 ☕ 🍵 🍰 🎂 ⚽ 🏆 🎵 🎶 "
+                    + "📱 💻 📷 🎧 🚗 ✈️ 🏠 🕌 📍 ⏰ 📌 ✅ ❌ ❓ ❗ 💬 👀 🙈 😇 🤩 😜 😏 😬 🤐 🥳 😱 🤯 🤤 😋 🥶")
+            .split(" ");
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Runnable refreshTask = this::refreshSuggestions;
+    private final Runnable refreshTask = this::refreshStrip;
+    private final Runnable flashEnd = () -> {
+        flashText = null;
+        refreshStrip();
+    };
 
     private Theme t;
     private Lang lang = Lang.UZ_LATN;
@@ -58,15 +79,18 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private boolean shift;
     private boolean capsLock;
     private long lastShiftTap;
-    private boolean autoSpace;   // the last thing typed was a space we added after a word
+    private boolean autoSpace;
     private long lastSpaceAt;
+    private String translateTo = "";
+    private Clips clips;
+    private String flashText;
 
     private FrameLayout root;
     private LinearLayout strip;
+    private LinearLayout center;
     private FrameLayout panel;
     private LinearLayout bottom;
     private TextView bubble;
-    private final TextView[] slots = new TextView[3];
     private final List<KeyView> letterKeys = new ArrayList<>();
     private KeyView shiftKey;
 
@@ -84,7 +108,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     public void onCreate() {
         super.onCreate();
         lang = Lang.byName(prefs().getString(KEY_LANG, Lang.UZ_LATN.name()));
-        Predictor.get(this, lang, null); // start loading the word list early
+        translateTo = prefs().getString(KEY_TR, "");
+        Predictor.get(this, lang, null);
+        clips = new Clips(this, this::refreshSoon);
+        clips.start();
     }
 
     @Override
@@ -115,10 +142,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         bubble.setGravity(Gravity.CENTER);
         bubble.setTextColor(t.text);
         bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(t.bubble);
-        bg.setCornerRadius(dp(10));
-        bubble.setBackground(bg);
+        bubble.setBackground(roundBg(t.bubble, dp(10)));
         bubble.setElevation(dp(6));
         bubble.setVisibility(View.GONE);
         root.addView(bubble, new FrameLayout.LayoutParams(dp(52), dp(64)));
@@ -137,14 +161,14 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 || cls == EditorInfo.TYPE_CLASS_DATETIME;
         if (numeric) {
             mode = Mode.SYMBOLS;
-        } else if (mode == Mode.SYMBOLS || mode == Mode.LANGS) {
+        } else if (mode != Mode.VOICE) {
             mode = Mode.LETTERS;
         }
         if (root != null) {
             setMode(mode);
         }
         autoCaps();
-        refreshSuggestions();
+        refreshStrip();
     }
 
     @Override
@@ -161,6 +185,9 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     public void onDestroy() {
         Recognizer.get().cancel();
         Predictor.saveAll();
+        if (clips != null) {
+            clips.stop();
+        }
         super.onDestroy();
     }
 
@@ -179,7 +206,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
     }
 
-    // ---- modes and building ---------------------------------------------------
+    // ---- modes -------------------------------------------------------------------
 
     private void setMode(Mode m) {
         if (m != Mode.VOICE && Recognizer.get().isRunning()) {
@@ -200,6 +227,18 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             case LANGS:
                 panel.addView(langPanel());
                 break;
+            case TOOLS:
+                panel.addView(toolsPanel());
+                break;
+            case CLIPBOARD:
+                panel.addView(clipboardPanel());
+                break;
+            case SHOTS:
+                panel.addView(shotsPanel());
+                break;
+            case EMOJI:
+                panel.addView(emojiPanel());
+                break;
             case SYMBOLS:
                 panel.addView(keysPanel(Lang.SYMBOLS));
                 break;
@@ -209,71 +248,180 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
         buildStrip();
         buildBottom();
-        refreshSuggestions();
+        refreshStrip();
     }
+
+    private boolean typing() {
+        return mode == Mode.LETTERS || mode == Mode.SYMBOLS;
+    }
+
+    // ---- top bar -------------------------------------------------------------------
 
     private void buildStrip() {
         strip.removeAllViews();
-        if (mode == Mode.VOICE) {
-            TextView back = round("⌨", t.special, t.text, 20);
-            back.setOnClickListener(v -> {
-                haptic(v);
-                setMode(Mode.LETTERS);
-            });
-            strip.addView(back, fixed(40, 36));
-            status = new TextView(this);
-            status.setTextColor(t.hint);
-            status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            status.setGravity(Gravity.CENTER);
-            status.setSingleLine(true);
-            status.setEllipsize(TextUtils.TruncateAt.END);
-            strip.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        } else {
-            TextView mic = round("🎤", t.special, t.text, 17);
-            mic.setOnClickListener(v -> {
-                haptic(v);
+        boolean toolsOpen = mode != Mode.LETTERS && mode != Mode.SYMBOLS && mode != Mode.VOICE;
+        TextView left = circle(mode == Mode.VOICE ? "⌨" : (toolsOpen ? "✕" : "⊞"), 20, false);
+        left.setOnClickListener(v -> {
+            haptic(v);
+            setMode(typing() ? Mode.TOOLS : Mode.LETTERS);
+        });
+        strip.addView(left, square(42));
+
+        center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.HORIZONTAL);
+        center.setGravity(Gravity.CENTER);
+        strip.addView(center, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        TextView mic = circle("🎤", 18, mode == Mode.VOICE);
+        mic.setOnClickListener(v -> {
+            haptic(v);
+            if (mode != Mode.VOICE) {
                 setMode(Mode.VOICE);
-                toggleMic();
-            });
-            strip.addView(mic, fixed(40, 36));
-            for (int i = 0; i < 3; i++) {
-                if (i > 0) {
-                    View d = new View(this);
-                    d.setBackgroundColor(t.divider);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), dp(22));
-                    strip.addView(d, lp);
-                }
-                TextView s = new TextView(this);
-                s.setGravity(Gravity.CENTER);
-                s.setTextColor(t.text);
-                s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-                s.setSingleLine(true);
-                s.setEllipsize(TextUtils.TruncateAt.END);
-                s.setPadding(dp(4), 0, dp(4), 0);
-                if (i == 1) {
-                    s.setTypeface(Typeface.DEFAULT_BOLD);
-                }
-                s.setBackground(pressable());
-                s.setOnClickListener(v -> {
-                    CharSequence w = ((TextView) v).getText();
-                    if (w != null && w.length() > 0) {
-                        haptic(v);
-                        pick(w.toString());
-                    }
-                });
-                slots[i] = s;
-                strip.addView(s, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
+            toggleMic();
+        });
+        strip.addView(mic, square(42));
+    }
+
+    private void refreshSoon() {
+        ui.removeCallbacks(refreshTask);
+        ui.post(refreshTask);
+    }
+
+    /** Fills the middle of the top bar: a message, a paste chip, or word suggestions. */
+    private void refreshStrip() {
+        if (center == null) {
+            return;
+        }
+        center.removeAllViews();
+        if (mode == Mode.VOICE) {
+            status = label("", 14, t.hint);
+            center.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            refreshVoiceUi();
+            return;
+        }
+        if (flashText != null) {
+            center.addView(label(flashText, 14, t.text), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        if (!typing()) {
+            String title = mode == Mode.TOOLS ? "Funksiyalar" : mode == Mode.CLIPBOARD ? "Bufer"
+                    : mode == Mode.SHOTS ? "Skrinshotlar" : mode == Mode.EMOJI ? "Emoji" : "Tillar";
+            TextView tv = label(title, 15, t.text);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            center.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        Ctx c = context(ic);
+        long now = System.currentTimeMillis();
+        if (c.word.isEmpty() && clips != null) {
+            if (clips.freshShot != null && now - clips.freshShot.addedMs < FRESH_MS) {
+                center.addView(shotChip(clips.freshShot));
+                return;
+            }
+            if (clips.freshText != null && now - clips.freshTextAt < FRESH_MS) {
+                center.addView(textChip(clips.freshText));
+                return;
             }
         }
-        TextView pill = round(lang.shortName, mode == Mode.LANGS ? t.accent : t.special,
-                mode == Mode.LANGS ? t.onAccent : t.text, 13);
-        pill.setTypeface(Typeface.DEFAULT_BOLD);
-        pill.setOnClickListener(v -> {
-            haptic(v);
-            setMode(mode == Mode.LANGS ? Mode.LETTERS : Mode.LANGS);
-        });
-        strip.addView(pill, fixed(46, 30));
+        List<String> s = Collections.emptyList();
+        EditorInfo info = getCurrentInputEditorInfo();
+        boolean noSuggest = info == null || isPasswordish(info);
+        Predictor p = noSuggest ? null : Predictor.get(this, lang, this::refreshStrip);
+        if (p != null) {
+            if (!c.word.isEmpty()) {
+                s = p.complete(c.word, c.prev, 3);
+            } else {
+                s = p.predict(c.prev, shift || Predictor.START.equals(c.prev) && wantsCaps(), 3);
+            }
+        }
+        String[] slots = {s.size() > 1 ? s.get(1) : "", s.size() > 0 ? s.get(0) : "", s.size() > 2 ? s.get(2) : ""};
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) {
+                View d = new View(this);
+                d.setBackgroundColor(t.divider);
+                center.addView(d, new LinearLayout.LayoutParams(dp(1), dp(20)));
+            }
+            TextView tv = label(slots[i], 17, t.text);
+            if (i == 1) {
+                tv.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            tv.setBackground(pressable());
+            final String w = slots[i];
+            tv.setOnClickListener(v -> {
+                if (!w.isEmpty()) {
+                    haptic(v);
+                    pick(w);
+                }
+            });
+            center.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        }
     }
+
+    private View textChip(String text) {
+        LinearLayout chip = chipBase();
+        TextView ic = label("📋", 15, t.text);
+        chip.addView(ic, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView tv = label(text.replace('\n', ' '), 15, t.text);
+        tv.setPadding(dp(6), 0, dp(4), 0);
+        tv.setMaxWidth(dp(200));
+        chip.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        chip.setOnClickListener(v -> {
+            haptic(v);
+            pasteText(text);
+            clips.freshText = null;
+            refreshSoon();
+        });
+        return chip;
+    }
+
+    private View shotChip(Clips.Shot shot) {
+        LinearLayout chip = chipBase();
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        img.setClipToOutline(true);
+        img.setBackground(roundBg(t.key, dp(6)));
+        chip.addView(img, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        TextView tv = label("Skrinshot", 15, t.text);
+        tv.setPadding(dp(8), 0, dp(4), 0);
+        chip.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        new Thread(() -> {
+            Bitmap b = clips.thumbnail(shot.uri, dp(60));
+            if (b != null) {
+                ui.post(() -> img.setImageBitmap(b));
+            }
+        }, "ovoz-thumb").start();
+        chip.setOnClickListener(v -> {
+            haptic(v);
+            insertShot(shot);
+            clips.freshShot = null;
+            refreshSoon();
+        });
+        return chip;
+    }
+
+    private LinearLayout chipBase() {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(dp(8), dp(4), dp(12), dp(4));
+        chip.setBackground(roundBg(t.key, dp(20)));
+        chip.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        return chip;
+    }
+
+    private void flash(String s) {
+        flashText = s;
+        ui.removeCallbacks(flashEnd);
+        ui.postDelayed(flashEnd, 3000);
+        refreshStrip();
+    }
+
+    // ---- panels ----------------------------------------------------------------------
 
     private View keysPanel(String[][] rows) {
         LinearLayout p = new LinearLayout(this);
@@ -297,7 +445,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 KeyView kv = makeKey(k);
                 float w = 1f;
                 if (k.equals("⇧") || k.equals("⌫")) {
-                    w = hasSpecial ? Math.max(1.3f, (widest - (row.length - 2)) / 2f) : 1.3f;
+                    w = Math.max(1.3f, (widest - (row.length - 2)) / 2f);
                 }
                 r.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, w));
             }
@@ -314,18 +462,22 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         KeyView kv;
         switch (k) {
             case "⇧":
-                kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, 20);
+                kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, 22);
                 shiftKey = kv;
                 break;
             case "⌫":
                 kv = new KeyView(this, t, k, "⌫", null, KeyView.Style.SPECIAL, 20);
                 break;
-            default:
-                kv = new KeyView(this, t, k, k, altFor(k), KeyView.Style.LETTER, 22);
+            default: {
+                String alt = altFor(k);
+                // Corner hints only for digits, like Gboard; other extras stay hidden.
+                String hint = alt != null && (Character.isDigit(alt.charAt(0)) || mode == Mode.SYMBOLS) ? alt : null;
+                kv = new KeyView(this, t, k, k, hint, KeyView.Style.LETTER, 24);
                 if (mode == Mode.LETTERS) {
                     letterKeys.add(kv);
                 }
                 break;
+            }
         }
         kv.setOnTouchListener(new KeyTouch(kv));
         return kv;
@@ -333,16 +485,19 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
     private void buildBottom() {
         bottom.removeAllViews();
-        addBottom(new KeyView(this, t, "123", mode == Mode.SYMBOLS ? "ABC" : "?123", null, KeyView.Style.SPECIAL, 14), 1.4f);
-        addBottom(new KeyView(this, t, "🌐", "🌐", null, KeyView.Style.SPECIAL, 17), 1f);
-        addBottom(new KeyView(this, t, ",", ",", "!", KeyView.Style.LETTER, 20), 1f);
-        KeyView space = new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 13);
-        addBottom(space, 4f);
-        addBottom(new KeyView(this, t, ".", ".", "?", KeyView.Style.LETTER, 20), 1f);
-        if (mode == Mode.VOICE || mode == Mode.LANGS) {
+        KeyView sym = new KeyView(this, t, "123", mode == Mode.SYMBOLS ? "ABC" : "?123", null, KeyView.Style.SPECIAL, 15);
+        sym.setPill(true);
+        addBottom(sym, 1.5f);
+        addBottom(new KeyView(this, t, ",", ",", "☺", KeyView.Style.SPECIAL, 20), 1f);
+        addBottom(new KeyView(this, t, "🌐", "🌐", null, KeyView.Style.SPECIAL, 18), 1f);
+        addBottom(new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 14), 4.4f);
+        addBottom(new KeyView(this, t, ".", ".", null, KeyView.Style.SPECIAL, 22), 1f);
+        if (!typing()) {
             addBottom(new KeyView(this, t, "⌫", "⌫", null, KeyView.Style.SPECIAL, 18), 1.3f);
         }
-        addBottom(new KeyView(this, t, "↵", enterLabel(), null, KeyView.Style.ACCENT, 18), 1.6f);
+        KeyView enter = new KeyView(this, t, "↵", enterLabel(), null, KeyView.Style.ACCENT, 20);
+        enter.setPill(true);
+        addBottom(enter, 1.6f);
     }
 
     private void addBottom(KeyView kv, float weight) {
@@ -350,10 +505,249 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         bottom.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight));
     }
 
+    private View toolsPanel() {
+        LinearLayout p = new LinearLayout(this);
+        p.setOrientation(LinearLayout.VERTICAL);
+        p.setPadding(dp(2), dp(2), dp(2), 0);
+        String tr = translateTo.isEmpty() ? "o‘chiq" : "→ " + Translator.label(translateTo);
+        String[][] tiles = {
+                {"📋", "Bufer", "clip"}, {"🖼", "Skrinshotlar", "shots"}, {"😀", "Emoji", "emoji"},
+                {"🎙", "Ovozli tarjima " + tr, "vtr"}, {"🔤", "Matnni tarjima → " + Translator.label(trTarget()), "ttr"},
+                {"⚙", "Sozlamalar", "settings"}};
+        for (int row = 0; row < 2; row++) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 3; c++) {
+                String[] tile = tiles[row * 3 + c];
+                r.addView(tile(tile[0], tile[1], tile[2]), new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
+            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62)));
+        }
+        // translation target
+        LinearLayout tr2 = new LinearLayout(this);
+        tr2.setOrientation(LinearLayout.HORIZONTAL);
+        tr2.setGravity(Gravity.CENTER_VERTICAL);
+        tr2.setPadding(dp(6), 0, dp(6), 0);
+        tr2.addView(label("Tarjima tili:", 13, t.hint), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        for (String[] target : Translator.TARGETS) {
+            boolean on = target[0].equals(trTarget());
+            TextView c = label(target[1], 14, on ? t.onAccent : t.text);
+            c.setBackground(roundBg(on ? t.accent : t.key, dp(14)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(30), 1);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            c.setOnClickListener(v -> {
+                haptic(v);
+                prefs().edit().putString("tr_target", target[0]).apply();
+                if (!translateTo.isEmpty()) {
+                    setTranslateTo(target[0]);
+                }
+                setMode(Mode.TOOLS);
+            });
+            tr2.addView(c, lp);
+        }
+        p.addView(tr2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        return p;
+    }
+
+    private View tile(String icon, String text, String action) {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setGravity(Gravity.CENTER);
+        boolean on = action.equals("vtr") && !translateTo.isEmpty();
+        v.setBackground(roundBg(on ? t.accent : t.key, dp(12)));
+        LinearLayout.LayoutParams m = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        v.setLayoutParams(m);
+        TextView i = label(icon, 20, on ? t.onAccent : t.text);
+        v.addView(i, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
+        TextView l = label(text, 11, on ? t.onAccent : t.hint);
+        v.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)));
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(3), dp(3), dp(3), dp(3));
+        wrap.addView(v);
+        v.setOnClickListener(x -> {
+            haptic(x);
+            switch (action) {
+                case "clip":
+                    setMode(Mode.CLIPBOARD);
+                    break;
+                case "shots":
+                    setMode(Mode.SHOTS);
+                    break;
+                case "emoji":
+                    setMode(Mode.EMOJI);
+                    break;
+                case "vtr":
+                    setTranslateTo(translateTo.isEmpty() ? trTarget() : "");
+                    if (!translateTo.isEmpty()) {
+                        setMode(Mode.VOICE);
+                        toggleMic();
+                    } else {
+                        setMode(Mode.TOOLS);
+                    }
+                    break;
+                case "ttr":
+                    translateField();
+                    break;
+                default: {
+                    Intent in = new Intent(this, MainActivity.class);
+                    in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(in);
+                }
+            }
+        });
+        return wrap;
+    }
+
+    private View clipboardPanel() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(4), dp(2), dp(4), dp(4));
+        sv.addView(list);
+        List<String> items = clips.items();
+        if (items.isEmpty()) {
+            list.addView(label("Hali hech narsa nusxalanmagan. Biror matnni nusxalang — u shu yerda chiqadi.",
+                    14, t.hint), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120)));
+            return sv;
+        }
+        for (int i = 0; i < items.size(); i += 2) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 2; c++) {
+                if (i + c >= items.size()) {
+                    r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+                    continue;
+                }
+                final String s = items.get(i + c);
+                TextView card = new TextView(this);
+                card.setText(s);
+                card.setTextColor(t.text);
+                card.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                card.setMaxLines(3);
+                card.setEllipsize(TextUtils.TruncateAt.END);
+                card.setPadding(dp(10), dp(8), dp(10), dp(8));
+                card.setBackground(roundBg(t.key, dp(10)));
+                card.setOnClickListener(v -> {
+                    haptic(v);
+                    pasteText(s);
+                });
+                card.setOnLongClickListener(v -> {
+                    clips.remove(s);
+                    setMode(Mode.CLIPBOARD);
+                    flash("O‘chirildi");
+                    return true;
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(70), 1);
+                lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                r.addView(card, lp);
+            }
+            list.addView(r);
+        }
+        TextView clear = label("Hammasini tozalash", 14, t.red);
+        clear.setOnClickListener(v -> {
+            clips.clear();
+            setMode(Mode.CLIPBOARD);
+        });
+        list.addView(clear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        return sv;
+    }
+
+    private View shotsPanel() {
+        if (!clips.canReadImages()) {
+            LinearLayout v = new LinearLayout(this);
+            v.setOrientation(LinearLayout.VERTICAL);
+            v.setGravity(Gravity.CENTER);
+            v.addView(label("Skrinshotlarni ko‘rish uchun rasmlarga ruxsat kerak.", 14, t.hint));
+            TextView b = label("Ruxsat berish", 15, t.onAccent);
+            b.setBackground(roundBg(t.accent, dp(18)));
+            b.setPadding(dp(18), 0, dp(18), 0);
+            b.setOnClickListener(x -> {
+                Intent in = new Intent(this, MainActivity.class);
+                in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                in.putExtra(MainActivity.EXTRA_ASK_PHOTOS, true);
+                startActivity(in);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+            lp.topMargin = dp(10);
+            v.addView(b, lp);
+            return v;
+        }
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+        hs.addView(row);
+        new Thread(() -> {
+            List<Clips.Shot> shots = clips.screenshots(12);
+            ui.post(() -> {
+                if (shots.isEmpty()) {
+                    row.addView(label("Skrinshotlar topilmadi", 14, t.hint),
+                            new LinearLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+                for (Clips.Shot s : shots) {
+                    ImageView img = new ImageView(this);
+                    img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    img.setClipToOutline(true);
+                    img.setBackground(roundBg(t.key, dp(10)));
+                    img.setOnClickListener(v -> {
+                        haptic(v);
+                        insertShot(s);
+                    });
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(80), dp(140));
+                    lp.setMargins(dp(4), 0, dp(4), 0);
+                    row.addView(img, lp);
+                    new Thread(() -> {
+                        Bitmap b = clips.thumbnail(s.uri, dp(160));
+                        if (b != null) {
+                            ui.post(() -> img.setImageBitmap(b));
+                        }
+                    }, "ovoz-thumb").start();
+                }
+            });
+        }, "ovoz-shots").start();
+        return hs;
+    }
+
+    private View emojiPanel() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(list);
+        int cols = 8;
+        for (int i = 0; i < EMOJI.length; i += cols) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < cols; c++) {
+                if (i + c >= EMOJI.length) {
+                    r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+                    continue;
+                }
+                final String e = EMOJI[i + c];
+                TextView tv = label(e, 24, t.text);
+                tv.setBackground(pressable());
+                tv.setOnClickListener(v -> {
+                    haptic(v);
+                    InputConnection ic = getCurrentInputConnection();
+                    if (ic != null) {
+                        finishComposing(ic);
+                        ic.commitText(e, 1);
+                    }
+                });
+                r.addView(tv, new LinearLayout.LayoutParams(0, dp(46), 1));
+            }
+            list.addView(r);
+        }
+        return sv;
+    }
+
     private View langPanel() {
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
-        p.setPadding(dp(4), dp(6), dp(4), 0);
+        p.setPadding(dp(4), dp(4), dp(4), 0);
         Lang[] all = Lang.values();
         int n = all.length + 1;
         for (int row = 0; row < (n + 1) / 2; row++) {
@@ -383,40 +777,64 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 }
                 r.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
             }
-            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         }
         return p;
     }
 
     private View voicePanel() {
-        FrameLayout f = new FrameLayout(this);
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setGravity(Gravity.CENTER_HORIZONTAL);
 
+        // translation switch: off / EN / RU / UZ / TJ
+        LinearLayout tr = new LinearLayout(this);
+        tr.setOrientation(LinearLayout.HORIZONTAL);
+        tr.setGravity(Gravity.CENTER);
+        tr.addView(label("Tarjima:", 13, t.hint), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        List<String[]> opts = new ArrayList<>();
+        opts.add(new String[]{"", "Yo‘q"});
+        Collections.addAll(opts, Translator.TARGETS);
+        for (String[] o : opts) {
+            boolean on = o[0].equals(translateTo);
+            TextView c = label(o[1], 13, on ? t.onAccent : t.text);
+            c.setBackground(roundBg(on ? t.accent : t.key, dp(13)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(46), dp(26));
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            c.setOnClickListener(x -> {
+                haptic(x);
+                if (Recognizer.get().isRunning()) {
+                    flash("Avval to‘xtating");
+                    return;
+                }
+                setTranslateTo(o[0]);
+                setMode(Mode.VOICE);
+            });
+            tr.addView(c, lp);
+        }
+        v.addView(tr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)));
+
         preview = new TextView(this);
         preview.setTextColor(t.text);
-        preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         preview.setGravity(Gravity.CENTER);
         preview.setMaxLines(2);
         preview.setEllipsize(TextUtils.TruncateAt.START);
-        preview.setPadding(dp(16), dp(4), dp(16), 0);
-        v.addView(preview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        preview.setPadding(dp(16), 0, dp(16), 0);
+        v.addView(preview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
 
         micButton = new MicButton(this, t);
         micButton.setOnClickListener(x -> {
             haptic(x);
             toggleMic();
         });
-        v.addView(micButton, new LinearLayout.LayoutParams(dp(108), dp(108)));
-        f.addView(v);
-        refreshVoiceUi();
-        return f;
+        v.addView(micButton, new LinearLayout.LayoutParams(dp(86), dp(86)));
+        return v;
     }
 
     // ---- keys --------------------------------------------------------------------
 
-    /** Press feedback, the letter bubble, long-press extras and backspace repeat. */
     private final class KeyTouch implements View.OnTouchListener {
         private final KeyView k;
         private boolean longFired;
@@ -485,11 +903,22 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
         private void onLong() {
             switch (k.id) {
-                case "space":
                 case "🌐":
                     longFired = true;
                     k.setPressed(false);
+                    hideBubble();
+                    setMode(Mode.LANGS); // hold the globe: list of languages
+                    return;
+                case "space":
+                    longFired = true;
+                    k.setPressed(false);
                     picker();
+                    return;
+                case ",":
+                    longFired = true;
+                    k.setPressed(false);
+                    hideBubble();
+                    setMode(Mode.EMOJI);
                     return;
                 default:
                     String alt = longAlt(k);
@@ -513,8 +942,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
     private String longAlt(KeyView k) {
         switch (k.id) {
-            case ",":
-                return "!";
             case ".":
                 return "?";
             case "space":
@@ -522,6 +949,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             case "123":
             case "↵":
             case "⇧":
+            case ",":
                 return null;
             default:
                 String a = altFor(k.id);
@@ -546,18 +974,19 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 }
                 lastShiftTap = now;
                 updateLetterLabels();
-                refreshSuggestions();
+                refreshStrip();
                 return;
             }
             case "123":
                 setMode(mode == Mode.SYMBOLS ? Mode.LETTERS : Mode.SYMBOLS);
                 return;
-            case "🌐":
-                selectLang(lang.next());
-                if (mode != Mode.LETTERS && mode != Mode.VOICE) {
-                    setMode(Mode.LETTERS);
-                }
+            case "🌐": {
+                // tap the globe: next language
+                Lang next = lang.next();
+                selectLang(next);
+                flash(next.label);
                 return;
+            }
             case "space":
                 space();
                 return;
@@ -588,6 +1017,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             } else {
                 ic.commitText(s, 1);
             }
+            autoCaps();
         } else {
             ic.commitText(s, 1);
             autoSpace = false;
@@ -595,9 +1025,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 shift = false;
                 updateLetterLabels();
             }
-        }
-        if (punct) {
-            autoCaps();
         }
         refreshSoon();
     }
@@ -638,7 +1065,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             ic.commitText("", 1);
         } else {
             CharSequence b = ic.getTextBeforeCursor(2, 0);
-            // do not split a surrogate pair (emoji)
             if (b != null && b.length() == 2 && Character.isSurrogatePair(b.charAt(0), b.charAt(1))) {
                 ic.deleteSurroundingText(2, 0);
             } else {
@@ -701,6 +1127,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
         lang = l;
         prefs().edit().putString(KEY_LANG, l.name()).apply();
+        Predictor.get(this, l, this::refreshSoon);
         setMode(mode == Mode.LANGS ? Mode.LETTERS : mode);
     }
 
@@ -714,10 +1141,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private void updateLetterLabels() {
         for (KeyView k : letterKeys) {
             k.setText(shift ? upper(k.id) : k.id);
-            String a = lang.alts.get(k.id);
-            if (a != null) {
-                k.setHint(shift && Character.isLetter(a.charAt(0)) ? upper(a) : a);
-            }
         }
         if (shiftKey != null) {
             shiftKey.setText(capsLock ? "⇪" : "⇧");
@@ -725,7 +1148,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
     }
 
-    /** Turns shift on at the start of a sentence, where the field asks for it. */
     private void autoCaps() {
         if (capsLock || mode != Mode.LETTERS) {
             return;
@@ -740,6 +1162,131 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             shift = want;
             updateLetterLabels();
         }
+    }
+
+    // ---- paste, pictures, translation ---------------------------------------------------
+
+    private void pasteText(String s) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        finishComposing(ic);
+        ic.commitText(s, 1);
+        autoSpace = false;
+        Predictor p = Predictor.get(this, lang, null);
+        if (p != null && !isPasswordish(getCurrentInputEditorInfo())) {
+            p.learnText(s);
+        }
+        if (mode != Mode.LETTERS && mode != Mode.SYMBOLS) {
+            setMode(Mode.LETTERS);
+        }
+    }
+
+    private void insertShot(Clips.Shot shot) {
+        flash("Rasm tayyorlanmoqda…");
+        new Thread(() -> {
+            Uri uri;
+            try {
+                uri = clips.share(shot);
+            } catch (Exception e) {
+                ui.post(() -> flash("Rasmni ochib bo‘lmadi"));
+                return;
+            }
+            final Uri u = uri;
+            ui.post(() -> commitImage(u, shot.mime));
+        }, "ovoz-shot").start();
+    }
+
+    private void commitImage(Uri uri, String mime) {
+        EditorInfo info = getCurrentInputEditorInfo();
+        InputConnection ic = getCurrentInputConnection();
+        boolean accepts = false;
+        if (info != null && info.contentMimeTypes != null) {
+            for (String m : info.contentMimeTypes) {
+                if (ClipDescription.compareMimeTypes(mime, m)) {
+                    accepts = true;
+                    break;
+                }
+            }
+        }
+        if (accepts && ic != null) {
+            InputContentInfo content = new InputContentInfo(uri, new ClipDescription("Skrinshot", new String[]{mime}));
+            boolean ok = ic.commitContent(content, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null);
+            flash(ok ? "Rasm qo‘yildi" : "Bu ilova rasmni qabul qilmadi");
+            if (ok && mode != Mode.LETTERS) {
+                setMode(Mode.LETTERS);
+            }
+            return;
+        }
+        // The field takes no pictures: put it on the clipboard so the app's own Paste can use it.
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            ClipData d = new ClipData("Skrinshot", new String[]{mime}, new ClipData.Item(uri));
+            cm.setPrimaryClip(d);
+            flash("Rasm nusxalandi — ilovada «Qo‘yish»ni bosing");
+        }
+    }
+
+    private String trTarget() {
+        return prefs().getString("tr_target", "en");
+    }
+
+    private void setTranslateTo(String code) {
+        translateTo = code;
+        prefs().edit().putString(KEY_TR, code).apply();
+        if (!code.isEmpty()) {
+            prefs().edit().putString("tr_target", code).apply();
+        }
+    }
+
+    private static String langCode(Lang l) {
+        return l.code.substring(0, 2);
+    }
+
+    /** Translates the selection, or everything before the cursor, in place. */
+    private void translateField() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        finishComposing(ic);
+        CharSequence sel = ic.getSelectedText(0);
+        final boolean selection = sel != null && sel.length() > 0;
+        final String text = selection ? sel.toString() : String.valueOf(ic.getTextBeforeCursor(4000, 0));
+        if (text.trim().isEmpty() || text.equals("null")) {
+            flash("Tarjima uchun avval matn yozing");
+            return;
+        }
+        final String to = trTarget();
+        flash("Tarjima qilinmoqda → " + Translator.label(to) + "…");
+        Translator.translate(text, "auto", to, new Translator.Done() {
+            @Override
+            public void ok(String r) {
+                InputConnection c = getCurrentInputConnection();
+                if (c == null) {
+                    return;
+                }
+                c.beginBatchEdit();
+                if (selection) {
+                    c.commitText(r, 1);
+                } else {
+                    CharSequence now = c.getTextBeforeCursor(4000, 0);
+                    if (now != null && now.toString().equals(text)) {
+                        c.deleteSurroundingText(text.length(), 0);
+                    }
+                    c.commitText(r, 1);
+                }
+                c.endBatchEdit();
+                flash("Tarjima qilindi → " + Translator.label(to));
+                setMode(Mode.LETTERS);
+            }
+
+            @Override
+            public void fail(String m) {
+                flash(m);
+            }
+        });
     }
 
     // ---- suggestions ------------------------------------------------------------
@@ -781,43 +1328,15 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         return c;
     }
 
-    private void refreshSoon() {
-        ui.removeCallbacks(refreshTask);
-        ui.post(refreshTask);
-    }
-
-    private void refreshSuggestions() {
-        if (slots[0] == null || mode == Mode.VOICE || mode == Mode.LANGS || strip == null) {
-            return;
-        }
-        List<String> s = Collections.emptyList();
-        EditorInfo info = getCurrentInputEditorInfo();
-        boolean noSuggest = info == null || isPasswordish(info);
-        Predictor p = noSuggest ? null : Predictor.get(this, lang, this::refreshSuggestions);
-        if (p != null) {
-            Ctx c = context(getCurrentInputConnection());
-            if (!c.word.isEmpty()) {
-                s = p.complete(c.word, c.prev, 3);
-            } else {
-                s = p.predict(c.prev, shift || Predictor.START.equals(c.prev) && wantsCaps(), 3);
-            }
-        }
-        // best in the middle, then left, then right
-        int[] order = {1, 0, 2};
-        for (int i = 0; i < 3; i++) {
-            TextView slot = slots[order[i]];
-            if (slot != null) {
-                slot.setText(i < s.size() ? s.get(i) : "");
-            }
-        }
-    }
-
     private boolean wantsCaps() {
         EditorInfo info = getCurrentInputEditorInfo();
         return info != null && (info.inputType & EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0;
     }
 
     private static boolean isPasswordish(EditorInfo info) {
+        if (info == null) {
+            return true;
+        }
         int cls = info.inputType & EditorInfo.TYPE_MASK_CLASS;
         int var = info.inputType & EditorInfo.TYPE_MASK_VARIATION;
         if (cls != EditorInfo.TYPE_CLASS_TEXT) {
@@ -864,7 +1383,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
     private void learnCurrentWord(InputConnection ic) {
         EditorInfo info = getCurrentInputEditorInfo();
-        if (info == null || isPasswordish(info)) {
+        if (isPasswordish(info)) {
             return;
         }
         Ctx c = context(ic);
@@ -963,6 +1482,9 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (preview != null) {
             preview.setText(text);
         }
+        if (!translateTo.isEmpty()) {
+            return; // the translation goes in at the end
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic != null && !text.isEmpty()) {
             ic.setComposingText(prefix + text, 1);
@@ -979,6 +1501,50 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
     @Override
     public void onFinal(String text) {
+        if (micButton != null) {
+            micButton.setLevel(0);
+        }
+        if (!text.isEmpty()) {
+            Predictor p = Predictor.get(this, lang, null);
+            if (p != null) {
+                p.learnText(text);
+            }
+        }
+        if (!translateTo.isEmpty() && !text.isEmpty() && !translateTo.equals(langCode(lang))) {
+            final String to = translateTo;
+            final String pre = prefix;
+            if (status != null) {
+                status.setText("Tarjima qilinmoqda → " + Translator.label(to) + "…");
+            }
+            Translator.translate(text, langCode(lang), to, new Translator.Done() {
+                @Override
+                public void ok(String r) {
+                    busy = false;
+                    InputConnection ic = getCurrentInputConnection();
+                    if (ic != null) {
+                        ic.commitText(pre + r, 1);
+                    }
+                    if (preview != null) {
+                        preview.setText(r);
+                    }
+                    refreshVoiceUi();
+                }
+
+                @Override
+                public void fail(String m) {
+                    busy = false;
+                    InputConnection ic = getCurrentInputConnection();
+                    if (ic != null) {
+                        ic.commitText(pre + text, 1); // keep what was said
+                    }
+                    refreshVoiceUi();
+                    if (status != null) {
+                        status.setText(m);
+                    }
+                }
+            });
+            return;
+        }
         busy = false;
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
@@ -990,15 +1556,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             }
         }
         composing = false;
-        if (!text.isEmpty()) {
-            Predictor p = Predictor.get(this, lang, null);
-            if (p != null) {
-                p.learnText(text);
-            }
-        }
-        if (micButton != null) {
-            micButton.setLevel(0);
-        }
         refreshVoiceUi();
         if (status != null && text.isEmpty()) {
             status.setText("Hech narsa eshitilmadi — yana urinib ko‘ring");
@@ -1026,19 +1583,22 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void refreshVoiceUi() {
-        if (status == null || micButton == null) {
+        if (status == null) {
             return;
         }
         boolean on = Recognizer.get().isRunning();
-        micButton.setActive(on);
+        if (micButton != null) {
+            micButton.setActive(on);
+        }
+        String tr = translateTo.isEmpty() ? "" : " → " + Translator.label(translateTo);
         if (on) {
-            status.setText("Gapiring… · " + lang.label);
+            status.setText("Gapiring… · " + lang.label + tr);
             status.setTextColor(t.text);
         } else if (busy) {
             status.setText("Yakunlanmoqda…");
             status.setTextColor(t.hint);
         } else {
-            status.setText("Mikrofonni bosing · " + lang.label);
+            status.setText("Mikrofonni bosing · " + lang.label + tr);
             status.setTextColor(t.hint);
         }
     }
@@ -1059,24 +1619,39 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
 
-    private TextView round(String label, int color, int fg, int sp) {
+    private TextView label(String s, int sp, int color) {
         TextView v = new TextView(this);
-        v.setText(label);
-        v.setTextColor(fg);
+        v.setText(s);
+        v.setTextColor(color);
         v.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         v.setGravity(Gravity.CENTER);
         v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        v.setPadding(dp(4), 0, dp(4), 0);
+        return v;
+    }
+
+    private TextView circle(String s, int sp, boolean on) {
+        TextView v = label(s, sp, on ? t.onAccent : t.text);
+        v.setPadding(0, 0, 0, 0);
         GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(18));
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(on ? t.accent : t.key);
         v.setBackground(d);
         return v;
     }
 
-    private LinearLayout.LayoutParams fixed(int wDp, int hDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(wDp), dp(hDp));
+    private LinearLayout.LayoutParams square(int sizeDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
         lp.setMargins(dp(4), 0, dp(4), 0);
         return lp;
+    }
+
+    private GradientDrawable roundBg(int color, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radius);
+        return d;
     }
 
     private android.graphics.drawable.Drawable pressable() {

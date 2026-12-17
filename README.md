@@ -5,6 +5,8 @@ Nutqni aniqlash butunlay telefonda ishlaydi ([tinyasr](https://github.com/dkarau
 
 **So‘z takliflari:** yozayotgan so‘zingiz to‘ldiriladi va keyingi so‘z taklif qilinadi; klaviatura siz ishlatgan so‘zlarni o‘rganib boradi.
 
+**Funksiyalar (⊞):** bufer tarixi, skrinshotni bir bosishda qo‘yish, emoji, ovozli tarjima (gapirasiz — EN/RU/UZ/TJ ga tarjima qilinib yoziladi), yozilgan matnni tarjima qilish. Tarjima internet orqali (Google Translate).
+
 **Tillar:** O‘zbek (lotin), Ўзбек (кирилл), Тоҷикӣ, Русский, English — ham ovoz, ham oddiy yozish tugmalari.
 
 ## APK olish

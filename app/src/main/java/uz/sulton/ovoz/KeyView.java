@@ -24,6 +24,7 @@ final class KeyView extends View {
     private String hint;
     private Style style;
     private boolean active;
+    private boolean pill;
 
     KeyView(Context c, Theme t, String id, String text, String hint, Style style, float textSp) {
         super(c);
@@ -71,6 +72,12 @@ final class KeyView extends View {
         invalidate();
     }
 
+    /** Fully rounded ends (Gboard's ?123 and enter). */
+    void setPill(boolean p) {
+        pill = p;
+        invalidate();
+    }
+
     void setBold(boolean b) {
         label.setTypeface(b ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         invalidate();
@@ -89,6 +96,9 @@ final class KeyView extends View {
         float rad = 7f * density;
         float edge = 1.2f * density;
         r.set(inX, inY, getWidth() - inX, getHeight() - inY);
+        if (pill) {
+            rad = r.height() / 2f;
+        }
 
         int col;
         int fg;

@@ -26,10 +26,12 @@ import java.util.List;
 public class MainActivity extends Activity {
 
     static final String EXTRA_ASK_MIC = "ask_mic";
+    static final String EXTRA_ASK_PHOTOS = "ask_photos";
     private static final int REQ_MIC = 1;
+    private static final int REQ_PHOTOS = 2;
 
-    private static final int BG = 0xFF0F1115;
-    private static final int CARD = 0xFF1B1E25;
+    private static final int BG = 0xFF000000;
+    private static final int CARD = 0xFF1C1D20;
     private static final int TEXT = 0xFFF2F3F5;
     private static final int MUTED = 0xFF9AA0AA;
     private static final int ACCENT = 0xFF3D7BFF;
@@ -38,6 +40,7 @@ public class MainActivity extends Activity {
     private Button micBtn;
     private Button enableBtn;
     private Button chooseBtn;
+    private Button photosBtn;
     private TextView modelState;
 
     @Override
@@ -57,7 +60,7 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
         TextView sub = text("Gapiring — matn o‘zi yoziladi. O‘zbek, Тоҷикӣ, Русский, English. "
-                + "Hammasi telefonning o‘zida ishlaydi: internet kerak emas, ovozingiz hech qayerga yuborilmaydi.", 15, MUTED);
+                + "Ovozni aniqlash telefonning o‘zida ishlaydi: ovozingiz hech qayerga yuborilmaydi.", 15, MUTED);
         sub.setPadding(0, dp(6), 0, dp(20));
         col.addView(sub);
 
@@ -75,8 +78,12 @@ public class MainActivity extends Activity {
         col.addView(step("3. Klaviaturani tanlash",
                 "Klaviaturalar ro‘yxatidan «Ovoz Klaviatura»ni tanlang.", chooseBtn));
 
+        photosBtn = button(v -> requestPermissions(new String[]{photosPermission()}, REQ_PHOTOS));
+        col.addView(step("4. Rasmlarga ruxsat (ixtiyoriy)",
+                "Skrinshot olganingizda klaviaturada «Skrinshot» chiqadi va uni bir bosishda qo‘yasiz.", photosBtn));
+
         LinearLayout tryCard = card();
-        tryCard.addView(text("4. Sinab ko‘ring", 17, TEXT));
+        tryCard.addView(text("5. Sinab ko‘ring", 17, TEXT));
         TextView hint = text("Pastdagi maydonga bosing, so‘ng ko‘k mikrofon tugmasini bosib gapiring.", 14, MUTED);
         hint.setPadding(0, dp(4), 0, dp(10));
         tryCard.addView(hint);
@@ -96,8 +103,8 @@ public class MainActivity extends Activity {
         col.addView(modelState);
 
         TextView about = text("Nutqni aniqlash: tinyasr (github.com/dkaraush/tinyasr), GPL-3.0. "
-                + "Klaviatura tugmalari: 🌐 — boshqa klaviatura, ⌨/🎤 — yozish yoki ovoz rejimi, "
-                + "probelni bosib turish — klaviaturalar ro‘yxati.", 12, MUTED);
+                + "Klaviatura: ⊞ — funksiyalar (bufer, skrinshot, emoji, tarjima), 🎤 — ovozli yozish, "
+                + "🌐 bosish — keyingi til, bosib turish — tillar ro‘yxati. Tarjima uchun internet kerak.", 12, MUTED);
         about.setPadding(0, dp(10), 0, 0);
         col.addView(about);
 
@@ -106,6 +113,8 @@ public class MainActivity extends Activity {
 
         if (getIntent().getBooleanExtra(EXTRA_ASK_MIC, false) && !micGranted()) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        } else if (getIntent().getBooleanExtra(EXTRA_ASK_PHOTOS, false) && !photosGranted()) {
+            requestPermissions(new String[]{photosPermission()}, REQ_PHOTOS);
         }
     }
 
@@ -155,10 +164,20 @@ public class MainActivity extends Activity {
         mark(micBtn, micGranted(), "Ruxsat berish", "✓ Berilgan");
         mark(enableBtn, enabled(), "Sozlamalarni ochish", "✓ Yoqilgan");
         mark(chooseBtn, selected(), "Tanlash", "✓ Tanlangan");
+        mark(photosBtn, photosGranted(), "Ruxsat berish", "✓ Berilgan");
     }
 
     private boolean micGranted() {
         return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static String photosPermission() {
+        return android.os.Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+    }
+
+    private boolean photosGranted() {
+        return checkSelfPermission(photosPermission()) == PackageManager.PERMISSION_GRANTED;
     }
 
     private boolean enabled() {

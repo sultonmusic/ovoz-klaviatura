@@ -6,13 +6,13 @@ import java.util.Map;
 /** The keyboard's languages: which model pack recognizes each, its letters, and long-press extras. */
 public enum Lang {
 
-    UZ_LATN("O‘zbek", "UZ", "uz.tzf", "uz-Latn", new String[][]{
-            {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
-            {"a", "s", "d", "f", "g", "h", "j", "k", "l", "ʻ"},
+    UZ_LATN("O‘zbekcha", "UZ", "uz.tzf", "uz-Latn", new String[][]{
+            {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "oʻ"},
+            {"a", "s", "d", "f", "g", "h", "j", "k", "l", "gʻ", "ʼ"},
             {"⇧", "z", "x", "c", "v", "b", "n", "m", "⌫"}},
-            "o=oʻ", "g=gʻ", "ʻ=ʼ", "s=sh", "c=ch", "n=ng"),
+            "s=sh", "c=ch", "n=ng"),
 
-    UZ_CYRL("Ўзбек", "ЎЗ", "uz.tzf", "uz-Cyrl", new String[][]{
+    UZ_CYRL("Ўзбекча", "ЎЗ", "uz.tzf", "uz-Cyrl", new String[][]{
             {"й", "ц", "у", "к", "е", "н", "г", "ш", "ў", "з", "х", "ъ"},
             {"ф", "қ", "в", "а", "п", "р", "о", "л", "д", "ж", "э"},
             {"⇧", "я", "ч", "с", "м", "и", "т", "ь", "б", "ю", "ғ", "ҳ", "⌫"}},
