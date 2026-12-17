@@ -11,6 +11,7 @@
 mod audio;
 mod engine;
 mod langs;
+mod log;
 mod translate;
 
 use std::path::PathBuf;
@@ -39,7 +40,10 @@ use langs::{LANGS, TARGETS};
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
-const HOTKEY_ID: i32 = 1;
+const HK_TOGGLE: i32 = 1; // Ctrl+Shift+Space
+const HK_START: i32 = 2; // Alt+Z
+const HK_PAUSE: i32 = 3; // Alt+X
+const HK_STOP: i32 = 4; // Alt+C
 const TIMER_ANIM: usize = 1;
 
 // Layout in 96-dpi pixels.
@@ -74,7 +78,9 @@ struct App {
     rx: Receiver<UiMsg>,
     tx: Sender<UiMsg>,
     listening: bool,
+    paused: bool,
     busy: bool,
+    ind: HWND,
     status: String,
     live: String,
     scale: f32,
@@ -210,49 +216,70 @@ fn type_text(s: &str) {
 
 fn idle_status(a: &App) -> String {
     let tr = if a.target.is_empty() { String::new() } else { format!(" → {}", langs::target_label(&a.target)) };
-    if a.hotkey_ok {
-        format!("Bosing yoki Ctrl+Shift+Space · {}{}", LANGS[a.lang].label, tr)
+    if a.paused {
+        format!("Pauza · Alt+Z davom · Alt+C to‘xtatish{}", tr)
+    } else if a.hotkey_ok {
+        format!("Alt+Z boshlash · Alt+X pauza · Alt+C to‘xtatish · {}{}", LANGS[a.lang].label, tr)
     } else {
         format!("Mikrofonni bosing · {}{}", LANGS[a.lang].label, tr)
     }
 }
 
-fn toggle(a: &mut App) {
-    if a.listening {
-        a.mic.stop();
-        let _ = a.engine.send(Cmd::Stop);
-        a.listening = false;
-        a.busy = true;
-        a.status = "Yakunlanmoqda…".into();
-        redraw(a);
-        return;
-    }
-    if a.busy {
+/// Alt+Z: start listening (or continue after a pause).
+fn start_rec(a: &mut App) {
+    if a.listening || a.busy {
         return;
     }
     let l = &LANGS[a.lang];
     if !a.models_dir.join(l.pack).is_file() {
         a.status = format!("Model topilmadi: models\\{}", l.pack);
+        log::log(&a.status);
         redraw(a);
         return;
     }
+    log::log(&format!("start {}", l.code));
     let _ = a.engine.send(Cmd::Start { pack: l.pack.into(), code: l.code.into() });
     let tx = a.tx.clone();
     a.mic.start(a.engine.clone(), move |e| {
+        log::log(&format!("mic error: {e}"));
         let _ = tx.send(UiMsg::MicError(e));
         wake();
     });
     a.listening = true;
+    a.paused = false;
     a.live.clear();
     a.status = "Tayyorlanmoqda…".into();
     unsafe { SetTimer(a.hwnd, TIMER_ANIM, 33, None) };
     redraw(a);
 }
 
+/// Ends the running session: what was said is typed. `pause`: keep the pause sign on screen.
+fn end_rec(a: &mut App, pause: bool) {
+    if a.listening {
+        a.mic.stop();
+        let _ = a.engine.send(Cmd::Stop);
+        a.listening = false;
+        a.busy = true;
+        a.status = "Yakunlanmoqda…".into();
+    }
+    a.paused = pause;
+    log::log(if pause { "pause" } else { "stop" });
+    redraw(a);
+}
+
+fn toggle(a: &mut App) {
+    if a.listening {
+        end_rec(a, false);
+    } else {
+        start_rec(a);
+    }
+}
+
 fn finished(a: &mut App) {
     a.mic.stop();
     a.listening = false;
     unsafe { KillTimer(a.hwnd, TIMER_ANIM) };
+    redraw(a);
 }
 
 fn handle(a: &mut App, m: UiMsg) {
@@ -294,7 +321,9 @@ fn handle(a: &mut App, m: UiMsg) {
             }
         }
         UiMsg::Engine(Out::Error(e)) => {
+            log::log(&format!("engine error: {e}"));
             finished(a);
+            a.paused = false;
             a.busy = false;
             a.status = format!("Xato: {e}");
         }
@@ -315,6 +344,7 @@ fn handle(a: &mut App, m: UiMsg) {
         UiMsg::MicError(e) => {
             let _ = a.engine.send(Cmd::Cancel);
             finished(a);
+            a.paused = false;
             a.busy = false;
             a.status = format!("Xato: {e}");
         }
@@ -325,7 +355,10 @@ fn handle(a: &mut App, m: UiMsg) {
 // ---- drawing -------------------------------------------------------------------------
 
 fn redraw(a: &App) {
-    unsafe { InvalidateRect(a.hwnd, null(), 0) };
+    unsafe {
+        InvalidateRect(a.hwnd, null(), 0);
+        indicator_update(a);
+    }
 }
 
 fn make_fonts(a: &mut App) {
@@ -527,6 +560,7 @@ const ID_LANG: usize = 200;
 const ID_TR: usize = 300;
 const ID_TALK: usize = 400;
 const ID_AUTO: usize = 500;
+const ID_LOG: usize = 600;
 const ID_EXIT: usize = 999;
 
 unsafe fn menu(a: &mut App, only: Option<&str>) {
@@ -554,7 +588,8 @@ unsafe fn menu(a: &mut App, only: Option<&str>) {
         _ => {}
     }
     add(m, ID_SHOW, if a.shown { "Panelni yashirish" } else { "Panelni ko‘rsatish" }, false);
-    add(m, ID_TALK, if a.listening { "To‘xtatish   Ctrl+Shift+Space" } else { "Gapirish   Ctrl+Shift+Space" }, false);
+    add(m, ID_TALK, if a.listening { "To‘xtatish   Alt+C" } else { "Gapirish   Alt+Z" }, false);
+    add(m, ID_LOG, "Xatolar jurnalini ochish", false);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     AppendMenuW(m, MF_POPUP, langs_menu as usize, wide("Til").as_ptr());
     AppendMenuW(m, MF_POPUP, tr_menu as usize, wide("Tarjima").as_ptr());
@@ -581,6 +616,10 @@ unsafe fn popup(a: &mut App, m: HMENU) {
         ID_SHOW => show(a, !a.shown),
         ID_TALK => toggle(a),
         ID_AUTO => set_autostart(!autostart_on()),
+        ID_LOG => {
+            let p = wide(&log::path().display().to_string());
+            ShellExecuteW(null_mut(), wide("open").as_ptr(), p.as_ptr(), null(), null(), SW_SHOWNORMAL);
+        }
         ID_EXIT => {
             DestroyWindow(a.hwnd);
         }
@@ -675,8 +714,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_HOTKEY => {
-            if wp as i32 == HOTKEY_ID {
-                toggle(a);
+            match wp as i32 {
+                HK_TOGGLE => toggle(a),
+                HK_START => start_rec(a),
+                HK_PAUSE => end_rec(a, true),
+                HK_STOP => end_rec(a, false),
+                _ => {}
             }
             0
         }
@@ -720,12 +763,149 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             a.mic.stop();
             let d = tray_data(a);
             Shell_NotifyIconW(NIM_DELETE, &d);
-            UnregisterHotKey(hwnd, HOTKEY_ID);
+            for id in [HK_TOGGLE, HK_START, HK_PAUSE, HK_STOP] {
+                UnregisterHotKey(hwnd, id);
+            }
             PostQuitMessage(0);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+// ---- the status square at the top centre of the screen --------------------------------------
+
+const IND: f32 = 76.0;
+
+unsafe extern "system" fn ind_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !APP.is_null() {
+                ind_paint(app(), hdc);
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe fn indicator_create(inst: HINSTANCE) -> HWND {
+    let class = wide("OvozKlaviaturaIndicator");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(ind_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: inst,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: class.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wc);
+    let h = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        class.as_ptr(),
+        wide("Ovoz Klaviatura holati").as_ptr(),
+        WS_POPUP,
+        0, 0, IND as i32, IND as i32,
+        null_mut(), null_mut(), inst, null(),
+    );
+    SetLayeredWindowAttributes(h, 0, 235, LWA_ALPHA);
+    let corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const _ as *const _, 4);
+    h
+}
+
+/// Shows ▶ while listening, ⏸ while paused, nothing when stopped.
+unsafe fn indicator_update(a: &App) {
+    if a.ind.is_null() {
+        return;
+    }
+    let visible = a.listening || a.paused;
+    if !visible {
+        ShowWindow(a.ind, SW_HIDE);
+        return;
+    }
+    let s = a.scale;
+    let size = (IND * s) as i32;
+    let mut work: RECT = std::mem::zeroed();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
+    let x = (work.left + work.right - size) / 2;
+    let y = work.top + (14.0 * s) as i32;
+    SetWindowPos(a.ind, HWND_TOPMOST, x, y, size, size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(a.ind, null(), 0);
+}
+
+unsafe fn ind_paint(a: &App, hdc: HDC) {
+    let s = a.scale;
+    let n = (IND * s).round() as i32;
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, n, n);
+    let old = SelectObject(mem, bmp);
+    let mut g: *mut GpGraphics = null_mut();
+    GdipCreateFromHDC(mem, &mut g);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    let f = n as f32;
+    {
+        let mut b: *mut GpSolidFill = null_mut();
+        GdipCreateSolidFill(C_BG, &mut b);
+        GdipFillRectangle(g, b as *mut GpBrush, 0.0, 0.0, f, f);
+        GdipDeleteBrush(b as *mut GpBrush);
+    }
+    let listening = a.listening;
+    let col = if listening { 0xFF34C759 } else { 0xFFFFC107 };
+    // border that breathes with the voice
+    let lv = if listening { a.mic.level() } else { 0.0 };
+    let bw = (2.0 + 4.0 * lv) * s;
+    let p = round_rect_path(bw / 2.0, bw / 2.0, f - bw, f - bw, 14.0 * s);
+    let mut pen: *mut GpPen = null_mut();
+    GdipCreatePen1(col, bw, UnitPixel, &mut pen);
+    windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, p);
+    GdipDeletePen(pen);
+    GdipDeletePath(p);
+
+    let (cx, cy) = (f / 2.0, f * 0.42);
+    let r = f * 0.2;
+    let mut b: *mut GpSolidFill = null_mut();
+    GdipCreateSolidFill(col, &mut b);
+    if listening {
+        // ▶
+        let pts = [
+            PointF { X: cx - r * 0.8, Y: cy - r },
+            PointF { X: cx + r * 1.05, Y: cy },
+            PointF { X: cx - r * 0.8, Y: cy + r },
+        ];
+        GdipFillPolygon(g, b as *mut GpBrush, pts.as_ptr(), 3, FillModeAlternate);
+    } else {
+        // ⏸
+        let (bw2, bh) = (r * 0.55, r * 2.0);
+        for x in [cx - r * 0.75, cx + r * 0.2] {
+            let p = round_rect_path(x, cy - r, bw2, bh, bw2 * 0.3);
+            GdipFillPath(g, b as *mut GpBrush, p);
+            GdipDeletePath(p);
+        }
+    }
+    GdipDeleteBrush(b as *mut GpBrush);
+    GdipDeleteGraphics(g);
+
+    SetBkMode(mem, TRANSPARENT as i32);
+    let label = if listening { "Yozmoqda" } else { "Pauza" };
+    draw_text(mem, label, a.font_small, C_WHITE, 0.0, IND * 0.64, IND, IND * 0.3, s,
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    BitBlt(hdc, 0, 0, n, n, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
 }
 
 fn models_dir() -> PathBuf {
@@ -735,6 +915,12 @@ fn models_dir() -> PathBuf {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        log::log(&format!("PANIC: {info}"));
+        let t = wide(&format!("Ovoz Klaviatura xato bilan to‘xtadi:\n{info}\n\nJurnal: {}", log::path().display()));
+        unsafe { MessageBoxW(null_mut(), t.as_ptr(), wide("Ovoz Klaviatura").as_ptr(), MB_ICONERROR) };
+    }));
+    log::log(&format!("start, version {}", env!("CARGO_PKG_VERSION")));
     unsafe {
         // Only one copy at a time: the second one just exits.
         let class = wide("OvozKlaviaturaPanel");
@@ -767,7 +953,7 @@ fn main() {
         let (lang, target, pos) = load_config();
         let (ui_tx, ui_rx) = channel::<UiMsg>();
         let etx = ui_tx.clone();
-        let engine = engine::spawn(models_dir(), move |o| {
+        let engine = engine::spawn(models_dir(), false, move |o| {
             let _ = etx.send(UiMsg::Engine(o));
             wake();
         });
@@ -794,7 +980,9 @@ fn main() {
             rx: ui_rx,
             tx: ui_tx,
             listening: false,
+            paused: false,
             busy: false,
+            ind: null_mut(),
             status: String::new(),
             live: String::new(),
             scale,
@@ -808,10 +996,24 @@ fn main() {
         APP = Box::into_raw(boxed);
         let a = app();
         make_fonts(a);
-        a.hotkey_ok = RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE as u32) != 0;
+        let keys = [
+            (HK_START, MOD_ALT, VK_Z, "Alt+Z"),
+            (HK_PAUSE, MOD_ALT, VK_X, "Alt+X"),
+            (HK_STOP, MOD_ALT, VK_C, "Alt+C"),
+            (HK_TOGGLE, MOD_CONTROL | MOD_SHIFT, VK_SPACE, "Ctrl+Shift+Space"),
+        ];
+        let mut ok = 0;
+        for (id, m, vk, name) in keys {
+            let r = RegisterHotKey(hwnd, id, m | MOD_NOREPEAT, vk as u32) != 0;
+            log::log(&format!("hotkey {name}: {}", if r { "ok" } else { "band (boshqa dastur ishlatyapti)" }));
+            ok += r as i32;
+        }
+        a.hotkey_ok = ok > 0;
+        a.ind = indicator_create(inst);
         a.status = idle_status(a);
         if !a.models_dir.join("silero_vad.onnx").is_file() {
             a.status = "models papkasi topilmadi — dasturni papkasi bilan birga oching".into();
+            log::log(&format!("models not found in {}", a.models_dir.display()));
         }
 
         // Place: last position, else bottom centre above the taskbar.

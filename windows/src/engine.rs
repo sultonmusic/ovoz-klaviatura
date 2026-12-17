@@ -39,11 +39,12 @@ pub fn words_text(ws: &[Word]) -> String {
     s
 }
 
-pub fn spawn(models_dir: PathBuf, notify: impl Fn(Out) + Send + 'static) -> Sender<Cmd> {
+/// `auto_stop`: end a session by itself after a silence (off: it runs until told to stop).
+pub fn spawn(models_dir: PathBuf, auto_stop: bool, notify: impl Fn(Out) + Send + 'static) -> Sender<Cmd> {
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("tinyasr".into())
-        .spawn(move || run(models_dir, rx, notify))
+        .spawn(move || run(models_dir, auto_stop, rx, notify))
         .expect("engine thread");
     tx
 }
@@ -57,7 +58,7 @@ struct Live {
     any_text: bool,
 }
 
-fn run(dir: PathBuf, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
+fn run(dir: PathBuf, auto_stop: bool, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
     // The models outlive every session made from them: a session is dropped before its models.
     let mut models: Option<(String, *mut Models)> = None;
     let mut live: Option<Live> = None;
@@ -118,9 +119,10 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
                         l.last_change = Instant::now();
                     }
                     let quiet = l.last_change.elapsed().as_secs_f64();
-                    stop = l.started.elapsed().as_secs() > 300
-                        || (l.any_text && quiet > SILENCE_AFTER_TEXT)
-                        || (!l.any_text && quiet > SILENCE_NO_TEXT);
+                    stop = auto_stop
+                        && (l.started.elapsed().as_secs() > 300
+                            || (l.any_text && quiet > SILENCE_AFTER_TEXT)
+                            || (!l.any_text && quiet > SILENCE_NO_TEXT));
                 }
                 if stop {
                     finish(&mut live, &notify);
@@ -141,7 +143,11 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>, notify: impl Fn(Out)) {
 fn load(dir: &PathBuf, pack: &str) -> Result<Models, String> {
     let asr = std::fs::read(dir.join(pack)).map_err(|_| format!("model topilmadi: models\\{pack}"))?;
     let vad = std::fs::read(dir.join("silero_vad.onnx")).map_err(|_| "model topilmadi: models\\silero_vad.onnx".to_string())?;
-    Models::load(Files { asr: &asr, vad: &vad }).map_err(|e| format!("model yuklanmadi: {e}"))
+    let mut m = Models::load(Files { asr: &asr, vad: &vad }).map_err(|e| format!("model yuklanmadi: {e}"))?;
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    m.set_threads(threads);
+    crate::log::log(&format!("model {pack} loaded, {threads} threads"));
+    Ok(m)
 }
 
 /// Applies events; true when the visible text changed.

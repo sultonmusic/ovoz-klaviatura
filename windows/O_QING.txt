@@ -12,8 +12,12 @@ ISHGA TUSHIRISH
 
 ISHLATISH
 - Yozmoqchi bo‘lgan joyga bosing (masalan, Telegram'dagi xabar maydoni).
-- Paneldagi mikrofonni bosing yoki Ctrl+Shift+Space ni bosing va gapiring.
-- To‘xtatish: yana bosing (yoki 4 soniya jim turing).
+- Alt+Z — gapirishni boshlash. Ekran tepasida, o‘rtada yashil ▶ kvadrat chiqadi.
+  Alt+C bosmaguningizcha eshitib turadi.
+- Alt+X — pauza (sariq ⏸). Davom ettirish: yana Alt+Z.
+- Alt+C — to‘xtatish (kvadrat yo‘qoladi).
+- Paneldagi mikrofon tugmasi yoki Ctrl+Shift+Space ham yoqib/o‘chiradi.
+- Ishlamasa: o‘ng tugma -> "Xatolar jurnalini ochish" va jurnalni yuboring.
 - Til: paneldagi til tugmasi. Tarjima: "Tarjima" tugmasi (EN, RU, UZ, TJ) — gapirganingiz
   tarjima qilinib yoziladi (tarjima uchun internet kerak).
 - "—" panelni yashiradi; soat yonidagi belgini bosib qaytarasiz.
