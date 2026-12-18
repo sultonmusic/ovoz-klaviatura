@@ -44,6 +44,11 @@ public class MainActivity extends Activity {
     private Button photosBtn;
     private Button smsBtn;
     private Button fixBtn;
+    private Button updBtn;
+    private TextView updText;
+    private Updater.Info found;
+    private boolean updBusy;
+    private String updNote = "";
     private TextView modelState;
 
     @Override
@@ -66,6 +71,15 @@ public class MainActivity extends Activity {
                 + "Ovozni aniqlash telefonning o‘zida ishlaydi: ovozingiz hech qayerga yuborilmaydi.", 15, MUTED);
         sub.setPadding(0, dp(6), 0, dp(20));
         col.addView(sub);
+
+        updBtn = button(v -> onUpdateClick());
+        LinearLayout updCard = card();
+        updCard.addView(text("Yangilanish", 17, TEXT));
+        updText = text("", 14, MUTED);
+        updText.setPadding(0, dp(4), 0, dp(10));
+        updCard.addView(updText);
+        updCard.addView(updBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        col.addView(updCard);
 
         micBtn = button(v -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC));
         col.addView(step("1. Mikrofonga ruxsat", "Ovozni eshitish uchun kerak.", micBtn));
@@ -127,6 +141,7 @@ public class MainActivity extends Activity {
 
         setContentView(scroll);
         prepareModels();
+        checkUpdate();
 
         if (getIntent().getBooleanExtra(EXTRA_ASK_MIC, false) && !micGranted()) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
@@ -174,10 +189,107 @@ public class MainActivity extends Activity {
         }, "ovoz-prepare").start();
     }
 
+    // ---- updates ---------------------------------------------------------------
+
+    private int cur() {
+        return Updater.installed(this);
+    }
+
+    private String versionText() {
+        return cur() > 0 ? "1.3." + cur() : "1.3 (mahalliy)";
+    }
+
+    private void refreshUpdate() {
+        if (updBtn == null || updBusy) {
+            return;
+        }
+        String label;
+        String body;
+        if (Updater.ready(this)) {
+            body = "Yangi versiya yuklab olingan va o‘rnatishga tayyor. Android «Yangilansinmi?» deb so‘raydi: «Yangilash»ni bosing.";
+            label = "O‘rnatish";
+        } else if (found != null && Updater.isNewer(this, found)) {
+            body = "Yangi versiya bor: " + found.tag + " (hozirgi: " + versionText() + "). Wi-Fi bo‘lsa o‘zi yuklab oladi.";
+            label = "Yuklab olish";
+        } else {
+            body = "Hozirgi versiya: " + versionText() + updNote;
+            label = "Yangilanishni tekshirish";
+        }
+        updText.setText(body);
+        mark(updBtn, false, label, label);
+    }
+
+    private void checkUpdate() {
+        updBusy = true;
+        updText.setText("Tekshirilmoqda…");
+        new Thread(() -> {
+            Updater.Info i = Updater.latest();
+            runOnUiThread(() -> {
+                updBusy = false;
+                found = i;
+                updNote = i == null ? " · tekshirib bo‘lmadi (internetni tekshiring)"
+                        : (Updater.isNewer(this, i) ? "" : " · eng so‘nggisi o‘rnatilgan ✓");
+                refreshUpdate();
+                if (i != null && Updater.isNewer(this, i) && !Updater.ready(this) && !Updater.metered(this)) {
+                    downloadUpdate(); // on Wi-Fi it just goes ahead
+                }
+            });
+        }, "ovoz-check").start();
+    }
+
+    private void downloadUpdate() {
+        if (found == null || updBusy) {
+            return;
+        }
+        updBusy = true;
+        mark(updBtn, false, "Yuklanmoqda…", "Yuklanmoqda…");
+        final Updater.Info f = found;
+        new Thread(() -> {
+            String err = null;
+            try {
+                Updater.download(this, f, pc -> runOnUiThread(() -> updText.setText("Yuklab olinmoqda… " + pc + "%")));
+            } catch (Exception e) {
+                err = "Yuklab bo‘lmadi: " + e.getMessage();
+            }
+            final String m = err;
+            runOnUiThread(() -> {
+                updBusy = false;
+                if (m != null) {
+                    updNote = " · " + m;
+                }
+                refreshUpdate();
+            });
+        }, "ovoz-download").start();
+    }
+
+    private void onUpdateClick() {
+        if (updBusy) {
+            return;
+        }
+        if (Updater.ready(this)) {
+            new Thread(() -> {
+                String msg;
+                try {
+                    msg = Updater.install(this) ? "O‘rnatish oynasi ochiladi…"
+                            : "Avval «Noma’lum manbalardan o‘rnatish»ga ruxsat bering, so‘ng yana «O‘rnatish»ni bosing";
+                } catch (Exception e) {
+                    msg = "O‘rnatib bo‘lmadi: " + e.getMessage();
+                }
+                final String m = msg;
+                runOnUiThread(() -> android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show());
+            }, "ovoz-install").start();
+        } else if (found != null && Updater.isNewer(this, found)) {
+            downloadUpdate();
+        } else {
+            checkUpdate();
+        }
+    }
+
     private void refresh() {
         if (micBtn == null) {
             return;
         }
+        refreshUpdate();
         mark(micBtn, micGranted(), "Ruxsat berish", "✓ Berilgan");
         mark(enableBtn, enabled(), "Sozlamalarni ochish", "✓ Yoqilgan");
         mark(chooseBtn, selected(), "Tanlash", "✓ Tanlangan");

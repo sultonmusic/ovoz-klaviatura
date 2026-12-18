@@ -177,6 +177,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (clips != null) {
             clips.refresh(); // a screenshot just taken shows up on the strip by itself
         }
+        Updater.autoCheck(this, this::refreshSoon); // a newer build is fetched on Wi-Fi, by itself
         if (Codes.fresh() != null && looksLikeCodeField(info) && !isSecretField(info)) {
             insertCode(); // a verification code is waiting and this is the field for it
         }
@@ -233,6 +234,30 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             return;
         }
         refreshSoon();
+    }
+
+    private View updateChip() {
+        LinearLayout chip = chipBase();
+        ImageView ic = new ImageView(this);
+        ic.setImageDrawable(Icons.drawable("save", t.accent));
+        chip.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        TextView tv = label("Yangi versiya tayyor — o‘rnatish", 14, t.text);
+        tv.setPadding(dp(8), 0, dp(4), 0);
+        chip.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        chip.setOnClickListener(v -> {
+            haptic(v);
+            new Thread(() -> {
+                String msg;
+                try {
+                    msg = Updater.install(this) ? "O‘rnatish oynasi ochiladi…" : "Ruxsat bering, so‘ng yana bosing";
+                } catch (Exception e) {
+                    msg = "O‘rnatib bo‘lmadi";
+                }
+                final String m = msg;
+                ui.post(() -> flash(m));
+            }, "ovoz-install").start();
+        });
+        return chip;
     }
 
     private View codeChip(String code) {
@@ -418,6 +443,13 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (c.word.isEmpty() && fixTail(ic) != null) {
             center.addView(undoChip());
             return;
+        }
+        if (c.word.isEmpty() && Updater.ready(this) && ic != null) {
+            CharSequence tb = ic.getTextBeforeCursor(1, 0);
+            if (tb == null || tb.length() == 0) { // only in an empty field, so it never gets in the way of typing
+                center.addView(updateChip());
+                return;
+            }
         }
         String smsCode = Codes.fresh();
         if (c.word.isEmpty() && smsCode != null) {
