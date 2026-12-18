@@ -436,7 +436,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
         List<String> s = Collections.emptyList();
         EditorInfo info = getCurrentInputEditorInfo();
-        boolean noSuggest = info == null || isPasswordish(info);
+        boolean noSuggest = !suggestionsAllowed(info);
         Predictor p = noSuggest ? null : Predictor.get(this, lang, this::refreshStrip);
         if (p != null) {
             if (!c.word.isEmpty()) {
@@ -1652,6 +1652,23 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private boolean wantsCaps() {
         EditorInfo info = getCurrentInputEditorInfo();
         return info != null && (info.inputType & EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0;
+    }
+
+    /**
+     * Word suggestions are shown in every ordinary text field, search boxes and address bars included
+     * (those ask for "no suggestions" because they show their own, but the keyboard's words still help).
+     * Not in password and e-mail fields, nor in number fields. Learning stays off wherever isPasswordish().
+     */
+    private static boolean suggestionsAllowed(EditorInfo info) {
+        if (info == null || (info.inputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT) {
+            return false;
+        }
+        int var = info.inputType & EditorInfo.TYPE_MASK_VARIATION;
+        return var != EditorInfo.TYPE_TEXT_VARIATION_PASSWORD
+                && var != EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                && var != EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                && var != EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                && var != EditorInfo.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS;
     }
 
     private static boolean isPasswordish(EditorInfo info) {
