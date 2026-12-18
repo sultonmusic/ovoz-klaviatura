@@ -356,7 +356,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private void buildStrip() {
         strip.removeAllViews();
         boolean toolsOpen = mode != Mode.LETTERS && mode != Mode.SYMBOLS && mode != Mode.VOICE;
-        TextView left = circle(mode == Mode.VOICE ? "⌨" : (toolsOpen ? "✕" : "⊞"), 20, false);
+        View left = circle(mode == Mode.VOICE ? "@keyboard" : (toolsOpen ? "@close" : "@grid"), 20, false);
         left.setOnClickListener(v -> {
             haptic(v);
             setMode(typing() ? Mode.TOOLS : Mode.LETTERS);
@@ -368,7 +368,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         center.setGravity(Gravity.CENTER);
         strip.addView(center, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
-        TextView mic = circle("🎤", 18, mode == Mode.VOICE);
+        View mic = circle("@mic", 18, mode == Mode.VOICE);
         mic.setOnClickListener(v -> {
             haptic(v);
             if (mode != Mode.VOICE) {
@@ -589,7 +589,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         sym.setPill(true);
         addBottom(sym, 1.5f);
         addBottom(new KeyView(this, t, ",", ",", "☺", KeyView.Style.SPECIAL, 20), 1f);
-        addBottom(new KeyView(this, t, "🌐", "🌐", null, KeyView.Style.SPECIAL, 18), 1f);
+        addBottom(new KeyView(this, t, "🌐", "@globe", null, KeyView.Style.SPECIAL, 18), 1f);
         addBottom(new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 14), 4.4f);
         addBottom(new KeyView(this, t, ".", ".", null, KeyView.Style.SPECIAL, 22), 1f);
         if (!typing()) {
@@ -611,11 +611,11 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         p.setPadding(dp(2), dp(2), dp(2), 0);
         String tr = translateTo.isEmpty() ? "o‘chiq" : "→ " + Translator.label(translateTo);
         String[][] tiles = {
-                {"📋", "Bufer", "clip"}, {"🖼", "Skrinshotlar", "shots"}, {"😀", "Emoji", "emoji"},
-                {"🎙", "Ovozli tarjima " + tr, "vtr"}, {"🔤", "Matnni tarjima → " + Translator.label(trTarget()), "ttr"},
-                {"★", "Saqlanganlar", "saved"},
-                {"💾", "Matnni saqlash", "savecur"}, {"⚙", "Sozlamalar", "settings"},
-                {"🌐", "Tarjima tili → " + Translator.label(trTarget()), "tlang"}};
+                {"@clip", "Bufer", "clip"}, {"@image", "Skrinshotlar", "shots"}, {"@smile", "Emoji", "emoji"},
+                {"@mic", "Ovozli tarjima " + tr, "vtr"}, {"@translate", "Matnni tarjima → " + Translator.label(trTarget()), "ttr"},
+                {"@star", "Saqlanganlar", "saved"},
+                {"@save", "Matnni saqlash", "savecur"}, {"@settings", "Sozlamalar", "settings"},
+                {"@globe", "Tarjima tili → " + Translator.label(trTarget()), "tlang"}};
         for (int row = 0; row < 3; row++) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
@@ -642,8 +642,16 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         LinearLayout.LayoutParams m = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
         v.setLayoutParams(m);
-        TextView i = label(icon, 20, on ? t.onAccent : t.text);
-        v.addView(i, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+        View i;
+        if (icon.startsWith("@")) {
+            ImageView iv = new ImageView(this);
+            iv.setImageDrawable(Icons.drawable(icon.substring(1), on ? t.onAccent : t.text));
+            i = iv;
+            v.addView(i, new LinearLayout.LayoutParams(dp(26), dp(30)));
+        } else {
+            i = label(icon, 20, on ? t.onAccent : t.text);
+            v.addView(i, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+        }
         TextView l = label(text, 11, on ? t.onAccent : t.hint);
         v.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)));
         FrameLayout wrap = new FrameLayout(this);
@@ -1424,21 +1432,21 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private String enterLabel() {
         EditorInfo info = getCurrentInputEditorInfo();
         if (info == null || (info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) {
-            return "↵";
+            return "@enter";
         }
         switch (info.imeOptions & EditorInfo.IME_MASK_ACTION) {
             case EditorInfo.IME_ACTION_GO:
-                return "➜";
+                return "@go";
             case EditorInfo.IME_ACTION_SEARCH:
-                return "🔍";
+                return "@search";
             case EditorInfo.IME_ACTION_SEND:
-                return "➤";
+                return "@send";
             case EditorInfo.IME_ACTION_NEXT:
-                return "⇥";
+                return "@next";
             case EditorInfo.IME_ACTION_DONE:
-                return "✓";
+                return "@done";
             default:
-                return "↵";
+                return "@enter";
         }
     }
 
@@ -2083,7 +2091,19 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         return v;
     }
 
-    private TextView circle(String s, int sp, boolean on) {
+    /** A round button; "@name" shows an icon from Icons, anything else is text. */
+    private View circle(String s, int sp, boolean on) {
+        if (s.startsWith("@")) {
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER);
+            iv.setImageDrawable(new android.graphics.drawable.InsetDrawable(
+                    Icons.drawable(s.substring(1), on ? t.onAccent : t.text), dp(9)));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(on ? t.accent : t.key);
+            iv.setBackground(bg);
+            return iv;
+        }
         TextView v = label(s, sp, on ? t.onAccent : t.text);
         v.setPadding(0, 0, 0, 0);
         GradientDrawable d = new GradientDrawable();

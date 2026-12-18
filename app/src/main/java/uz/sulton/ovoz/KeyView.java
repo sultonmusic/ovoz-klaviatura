@@ -125,6 +125,13 @@ final class KeyView extends View {
         c.drawRoundRect(r, rad, rad, face);
 
         label.setColor(fg);
+        if (text.startsWith("@")) { // an icon, not text
+            Icons.draw(c, text.substring(1), r.centerX(), r.centerY(), Math.min(r.height() * 0.46f, 26 * density), fg);
+            if (hint != null && !hint.isEmpty()) {
+                c.drawText(hint, r.right - 4 * density, r.top + 12 * density, small);
+            }
+            return;
+        }
         Paint.FontMetrics fm = label.getFontMetrics();
         float y = r.centerY() - (fm.ascent + fm.descent) / 2f;
         String s = text;
