@@ -25,10 +25,10 @@ public enum Lang {
             "е=ё"),
 
     RU("Русский", "RU", "en-ru-uk.tzf", "ru", new String[][]{
-            {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х"},
+            {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х", "ъ"},
             {"ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж", "э"},
             {"⇧", "я", "ч", "с", "м", "и", "т", "ь", "б", "ю", "⌫"}},
-            "е=ё", "ь=ъ", "х=ъ"),
+            "е=ё"),
 
     EN("English", "EN", "en-ru-uk.tzf", "en", new String[][]{
             {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
@@ -76,9 +76,14 @@ public enum Lang {
         }
     }
 
-    public Lang next() {
-        Lang[] all = values();
-        return all[(ordinal() + 1) % all.length];
+    /** The language with this name, or null. */
+    public static Lang find(String name) {
+        for (Lang l : values()) {
+            if (l.name().equals(name)) {
+                return l;
+            }
+        }
+        return null;
     }
 
     public static Lang byName(String name) {

@@ -295,9 +295,14 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
         mode = m;
         hideBubble();
-        // the functions panel has three rows of tiles, so it is a little taller than the key rows
+        // the functions panel takes the whole keyboard (no bottom key row): three roomy rows of tiles
+        boolean tools = m == Mode.TOOLS || m == Mode.LANGS;
+        if (m != Mode.LANGS) {
+            addingLang = false;
+        }
+        bottom.setVisibility(tools ? View.GONE : View.VISIBLE);
         ViewGroup.LayoutParams plp = panel.getLayoutParams();
-        int ph = dp(ROW_DP * 3 + (m == Mode.TOOLS ? 30 : 0));
+        int ph = dp(ROW_DP * (tools ? 4 : 3));
         if (plp != null && plp.height != ph) {
             plp.height = ph;
             panel.setLayoutParams(plp);
@@ -527,31 +532,25 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private View keysPanel(String[][] rows) {
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
-        int widest = 0;
-        for (String[] r : rows) {
-            widest = Math.max(widest, r.length);
-        }
+        // Every row fills the whole width, in every language: the letters of a row share what the
+        // shift / backspace keys leave over, so there are no empty gaps at the sides.
+        final float total = 12f;
+        final float special = 1.4f;
         for (String[] row : rows) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
-            boolean hasSpecial = false;
+            int specials = 0;
             for (String k : row) {
-                hasSpecial |= k.equals("⇧") || k.equals("⌫");
+                if (k.equals("⇧") || k.equals("⌫")) {
+                    specials++;
+                }
             }
-            float side = !hasSpecial && row.length < widest ? (widest - row.length) / 2f : 0;
-            if (side > 0) {
-                r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, side));
-            }
+            int letters = Math.max(1, row.length - specials);
+            float letterW = (total - specials * special) / letters;
             for (String k : row) {
                 KeyView kv = makeKey(k);
-                float w = 1f;
-                if (k.equals("⇧") || k.equals("⌫")) {
-                    w = Math.max(1.3f, (widest - (row.length - 2)) / 2f);
-                }
+                float w = (k.equals("⇧") || k.equals("⌫")) ? special : letterW;
                 r.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, w));
-            }
-            if (side > 0) {
-                r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, side));
             }
             p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_DP)));
         }
@@ -615,7 +614,8 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 {"📋", "Bufer", "clip"}, {"🖼", "Skrinshotlar", "shots"}, {"😀", "Emoji", "emoji"},
                 {"🎙", "Ovozli tarjima " + tr, "vtr"}, {"🔤", "Matnni tarjima → " + Translator.label(trTarget()), "ttr"},
                 {"★", "Saqlanganlar", "saved"},
-                {"💾", "Matnni saqlash", "savecur"}, {"⚙", "Sozlamalar", "settings"}, {"", "", ""}};
+                {"💾", "Matnni saqlash", "savecur"}, {"⚙", "Sozlamalar", "settings"},
+                {"🌐", "Tarjima tili → " + Translator.label(trTarget()), "tlang"}};
         for (int row = 0; row < 3; row++) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
@@ -628,32 +628,8 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 r.addView(tile(tile[0], tile[1], tile[2]), new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.MATCH_PARENT, 1));
             }
-            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(68)));
         }
-        // translation target
-        LinearLayout tr2 = new LinearLayout(this);
-        tr2.setOrientation(LinearLayout.HORIZONTAL);
-        tr2.setGravity(Gravity.CENTER_VERTICAL);
-        tr2.setPadding(dp(6), 0, dp(6), 0);
-        tr2.addView(label("Tarjima tili:", 13, t.hint), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        for (String[] target : Translator.TARGETS) {
-            boolean on = target[0].equals(trTarget());
-            TextView c = label(target[1], 14, on ? t.onAccent : t.text);
-            c.setBackground(roundBg(on ? t.accent : t.key, dp(14)));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(30), 1);
-            lp.setMargins(dp(4), 0, dp(4), 0);
-            c.setOnClickListener(v -> {
-                haptic(v);
-                prefs().edit().putString("tr_target", target[0]).apply();
-                if (!translateTo.isEmpty()) {
-                    setTranslateTo(target[0]);
-                }
-                setMode(Mode.TOOLS);
-            });
-            tr2.addView(c, lp);
-        }
-        p.addView(tr2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
         return p;
     }
 
@@ -667,9 +643,9 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 ViewGroup.LayoutParams.MATCH_PARENT);
         v.setLayoutParams(m);
         TextView i = label(icon, 20, on ? t.onAccent : t.text);
-        v.addView(i, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)));
+        v.addView(i, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
         TextView l = label(text, 11, on ? t.onAccent : t.hint);
-        v.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16)));
+        v.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)));
         FrameLayout wrap = new FrameLayout(this);
         wrap.setPadding(dp(3), dp(3), dp(3), dp(3));
         wrap.addView(v);
@@ -703,6 +679,23 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 case "ttr":
                     translateField();
                     break;
+                case "tlang": {
+                    // next translation language: EN → RU → UZ → TJ → EN …
+                    String cur = trTarget();
+                    int at = 0;
+                    for (int k = 0; k < Translator.TARGETS.length; k++) {
+                        if (Translator.TARGETS[k][0].equals(cur)) {
+                            at = k;
+                        }
+                    }
+                    String next = Translator.TARGETS[(at + 1) % Translator.TARGETS.length][0];
+                    prefs().edit().putString("tr_target", next).apply();
+                    if (!translateTo.isEmpty()) {
+                        setTranslateTo(next);
+                    }
+                    setMode(Mode.TOOLS);
+                    break;
+                }
                 default: {
                     Intent in = new Intent(this, MainActivity.class);
                     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -954,38 +947,147 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         return sv;
     }
 
+    // ---- the languages that are switched on ---------------------------------------------
+
+    static final String KEY_LANGS = "langs";
+    private boolean addingLang;
+
+    /** Languages on the keyboard: Uzbek and Russian to begin with; the one in use is never left out. */
+    private List<Lang> enabledLangs() {
+        List<Lang> out = new ArrayList<>();
+        String saved = prefs().getString(KEY_LANGS, null);
+        if (saved == null) {
+            out.add(Lang.UZ_LATN);
+            out.add(Lang.RU);
+        } else {
+            for (String n : saved.split(",")) {
+                Lang l = Lang.find(n.trim());
+                if (l != null && !out.contains(l)) {
+                    out.add(l);
+                }
+            }
+        }
+        if (lang != null && !out.contains(lang)) {
+            out.add(lang);
+        }
+        if (out.isEmpty()) {
+            out.add(Lang.UZ_LATN);
+        }
+        return out;
+    }
+
+    private void saveLangs(List<Lang> l) {
+        StringBuilder b = new StringBuilder();
+        for (Lang x : l) {
+            if (b.length() > 0) {
+                b.append(',');
+            }
+            b.append(x.name());
+        }
+        prefs().edit().putString(KEY_LANGS, b.toString()).apply();
+    }
+
+    private void addLang(Lang l) {
+        List<Lang> en = enabledLangs();
+        if (!en.contains(l)) {
+            en.add(l);
+        }
+        saveLangs(en);
+        addingLang = false;
+        selectLang(l);
+        setMode(Mode.LETTERS);
+        flash(l.label + " qo‘shildi");
+    }
+
+    private void removeLang(Lang l) {
+        List<Lang> en = enabledLangs();
+        if (en.size() <= 1) {
+            flash("Kamida bitta til qolishi kerak");
+            return;
+        }
+        en.remove(l);
+        saveLangs(en);
+        if (l == lang) {
+            lang = en.get(0);
+            prefs().edit().putString(KEY_LANG, lang.name()).apply();
+            Predictor.get(this, lang, this::refreshSoon);
+        }
+        setMode(Mode.LANGS);
+        flash(l.label + " o‘chirildi");
+    }
+
     private View langPanel() {
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
         p.setPadding(dp(4), dp(4), dp(4), 0);
-        Lang[] all = Lang.values();
-        int n = all.length + 1;
-        for (int row = 0; row < (n + 1) / 2; row++) {
+        List<Lang> en = enabledLangs();
+        List<View> cells = new ArrayList<>();
+        if (!addingLang) {
+            for (Lang l : en) {
+                KeyView kv = new KeyView(this, t, "lang", l.label, l.shortName,
+                        l == lang ? KeyView.Style.ACCENT : KeyView.Style.LETTER, 16);
+                kv.setOnClickListener(v -> {
+                    haptic(v);
+                    selectLang(l);
+                    setMode(Mode.LETTERS);
+                });
+                FrameLayout cell = new FrameLayout(this);
+                cell.addView(kv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                if (en.size() > 1) {
+                    TextView x = label("✕", 15, l == lang ? t.onAccent : t.hint);
+                    x.setOnClickListener(v -> {
+                        haptic(v);
+                        removeLang(l);
+                    });
+                    cell.addView(x, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.TOP | Gravity.END));
+                }
+                cells.add(cell);
+            }
+            if (en.size() < Lang.values().length) {
+                KeyView add = new KeyView(this, t, "add", "＋ Til qo‘shish", null, KeyView.Style.SPECIAL, 15);
+                add.setOnClickListener(v -> {
+                    haptic(v);
+                    addingLang = true;
+                    setMode(Mode.LANGS);
+                });
+                cells.add(add);
+            }
+            KeyView other = new KeyView(this, t, "other", "Boshqa klaviatura", null, KeyView.Style.SPECIAL, 15);
+            other.setOnClickListener(v -> {
+                haptic(v);
+                picker();
+            });
+            cells.add(other);
+        } else {
+            for (Lang l : Lang.values()) {
+                if (en.contains(l)) {
+                    continue;
+                }
+                KeyView kv = new KeyView(this, t, "lang", "＋ " + l.label, l.shortName, KeyView.Style.LETTER, 16);
+                kv.setOnClickListener(v -> {
+                    haptic(v);
+                    addLang(l);
+                });
+                cells.add(kv);
+            }
+            KeyView back = new KeyView(this, t, "back", "← Orqaga", null, KeyView.Style.SPECIAL, 15);
+            back.setOnClickListener(v -> {
+                haptic(v);
+                addingLang = false;
+                setMode(Mode.LANGS);
+            });
+            cells.add(back);
+        }
+        for (int i = 0; i < cells.size(); i += 2) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
             for (int c = 0; c < 2; c++) {
-                int i = row * 2 + c;
-                KeyView kv;
-                if (i < all.length) {
-                    final Lang l = all[i];
-                    kv = new KeyView(this, t, "lang", l.label, l.shortName,
-                            l == lang ? KeyView.Style.ACCENT : KeyView.Style.LETTER, 16);
-                    kv.setOnClickListener(v -> {
-                        haptic(v);
-                        selectLang(l);
-                        setMode(Mode.LETTERS);
-                    });
-                } else if (i == all.length) {
-                    kv = new KeyView(this, t, "other", "Boshqa klaviatura", null, KeyView.Style.SPECIAL, 15);
-                    kv.setOnClickListener(v -> {
-                        haptic(v);
-                        picker();
-                    });
+                if (i + c < cells.size()) {
+                    r.addView(cells.get(i + c), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
                 } else {
                     r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                    continue;
                 }
-                r.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
             }
             p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         }
@@ -1192,7 +1294,8 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 return;
             case "🌐": {
                 // tap the globe: next language
-                Lang next = lang.next();
+                List<Lang> en = enabledLangs();
+                Lang next = en.get((en.indexOf(lang) + 1) % en.size());
                 selectLang(next);
                 flash(next.label);
                 return;
