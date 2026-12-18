@@ -80,22 +80,38 @@ final class Clips {
             listener = this::onClip;
             cm.addPrimaryClipChangedListener(listener);
         }
-        if (canReadImages()) {
-            Handler h = new Handler(Looper.getMainLooper());
-            observer = new ContentObserver(h) {
-                @Override
-                public void onChange(boolean selfChange) {
-                    h.removeCallbacks(check);
-                    h.postDelayed(check, 700); // let the file finish writing
-                }
-            };
-            try {
-                c.getContentResolver().registerContentObserver(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer);
-            } catch (Exception ignored) {
-                observer = null;
-            }
+        registerObserver();
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    /** Watches the gallery for new screenshots; safe to call again (e.g. once the permission is granted). */
+    private void registerObserver() {
+        if (observer != null || !canReadImages()) {
+            return;
         }
+        observer = new ContentObserver(main) {
+            @Override
+            public void onChange(boolean selfChange) {
+                main.removeCallbacks(check);
+                main.postDelayed(check, 700); // let the file finish writing
+            }
+        };
+        try {
+            c.getContentResolver().registerContentObserver(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer);
+        } catch (Exception ignored) {
+            observer = null;
+        }
+    }
+
+    /**
+     * Called whenever the keyboard opens: starts watching if the permission came later, and picks up a
+     * screenshot taken while the keyboard was closed (the observer may have missed it).
+     */
+    void refresh() {
+        registerObserver();
+        checkShots();
     }
 
     void stop() {
@@ -104,6 +120,7 @@ final class Clips {
         }
         if (observer != null) {
             c.getContentResolver().unregisterContentObserver(observer);
+            observer = null;
         }
     }
 

@@ -8,7 +8,9 @@
 #![windows_subsystem = "windows"]
 #![allow(clippy::missing_safety_doc)]
 
+mod actions;
 mod audio;
+mod commands;
 mod engine;
 mod langs;
 mod log;
@@ -44,6 +46,7 @@ const HK_TOGGLE: i32 = 1; // Ctrl+Shift+Space
 const HK_START: i32 = 2; // Alt+Z
 const HK_PAUSE: i32 = 3; // Alt+X
 const HK_STOP: i32 = 4; // Alt+C
+const HK_CMD: i32 = 5; // Alt+B: command mode
 const TIMER_ANIM: usize = 1;
 
 // Layout in 96-dpi pixels.
@@ -67,6 +70,10 @@ enum UiMsg {
     Engine(Out),
     Translated(Result<String, String>, String),
     MicError(String),
+    /// A voice command: Ok(what was started) / Err(app name that was not found), and the spoken text.
+    Launched(Result<String, String>, String),
+    /// Command mode finished: Ok(summary) / Err(what failed).
+    Acted(Result<String, String>),
 }
 
 struct App {
@@ -90,6 +97,12 @@ struct App {
     models_dir: PathBuf,
     shown: bool,
     pos: Option<(i32, i32)>,
+    /// A short phrase kept back for a moment: the next words may turn it into a command.
+    held: Option<(String, std::time::Instant)>,
+    /// Command mode (Alt+B): what is heard is not typed but run as one command when speech ends.
+    cmd_mode: bool,
+    cmd_buf: String,
+    cmd_last: std::time::Instant,
 }
 
 static HWND_BITS: AtomicIsize = AtomicIsize::new(0);
@@ -267,6 +280,46 @@ fn end_rec(a: &mut App, pause: bool) {
     redraw(a);
 }
 
+/// Typed text goes straight to the focused app, except a voice command ("Telegramni och"), which
+/// starts the app. A short phrase waits up to ~1.2 s in case the next words complete a command.
+fn on_commit(a: &mut App, t: String) {
+    let held = a.held.take().map(|h| h.0);
+    if let Some(h) = &held {
+        let both = format!("{h} {t}");
+        if commands::parse(&both).is_some() {
+            run_command(a, both);
+            return;
+        }
+    }
+    if let Some(h) = held {
+        type_text(&format!("{h} "));
+    }
+    if commands::parse(&t).is_some() {
+        run_command(a, t);
+    } else if t.split_whitespace().count() <= 3 {
+        a.held = Some((t, std::time::Instant::now()));
+    } else {
+        type_text(&format!("{t} "));
+    }
+}
+
+fn flush_held(a: &mut App) {
+    if let Some((h, _)) = a.held.take() {
+        type_text(&format!("{h} "));
+    }
+}
+
+fn run_command(a: &mut App, said: String) {
+    let Some(app_name) = commands::parse(&said) else { return };
+    a.status = format!("Ochilmoqda: {app_name}…");
+    log::log(&format!("command: «{said}» → {app_name}"));
+    let tx = a.tx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(UiMsg::Launched(commands::launch(&app_name), said));
+        wake();
+    });
+}
+
 fn toggle(a: &mut App) {
     if a.listening {
         end_rec(a, false);
@@ -290,6 +343,9 @@ fn handle(a: &mut App, m: UiMsg) {
             a.status = format!("Gapiring… · {}{}", LANGS[a.lang].label, tr);
         }
         UiMsg::Engine(Out::Live { committed, partial }) => {
+            if a.cmd_mode {
+                a.cmd_last = std::time::Instant::now();
+            }
             a.live = if committed.is_empty() {
                 partial
             } else if partial.is_empty() {
@@ -299,11 +355,61 @@ fn handle(a: &mut App, m: UiMsg) {
             };
         }
         UiMsg::Engine(Out::Commit(t)) => {
-            if a.target.is_empty() {
-                type_text(&format!("{t} "));
+            if a.cmd_mode {
+                if !a.cmd_buf.is_empty() {
+                    a.cmd_buf.push(' ');
+                }
+                a.cmd_buf.push_str(&t);
+                a.cmd_last = std::time::Instant::now();
+            } else if a.target.is_empty() {
+                on_commit(a, t);
+            }
+        }
+        UiMsg::Launched(r, said) => match r {
+            Ok(name) => {
+                log::log(&format!("command: {name} ochildi («{said}»)"));
+                a.status = format!("Ochildi: {name}");
+            }
+            Err(app) => {
+                log::log(&format!("command: «{app}» topilmadi, matn sifatida yozildi"));
+                type_text(&format!("{said} "));
+            }
+        },
+        UiMsg::Acted(r) => {
+            a.busy = false;
+            match r {
+                Ok(m) => {
+                    log::log(&format!("buyruq bajarildi: {m}"));
+                    a.status = format!("Bajarildi: {m}");
+                }
+                Err(e) => {
+                    log::log(&format!("buyruq xato: {e}"));
+                    a.status = format!("Buyruq: {e}");
+                }
+            }
+        }
+        UiMsg::Engine(Out::Final(text)) if a.cmd_mode => {
+            finished(a);
+            a.cmd_mode = false;
+            let said = if a.cmd_buf.trim().is_empty() { text } else { std::mem::take(&mut a.cmd_buf) };
+            a.cmd_buf.clear();
+            a.busy = false;
+            let acts = actions::parse_actions(&said);
+            log::log(&format!("buyruq: «{said}» → {acts:?}"));
+            if acts.is_empty() {
+                a.status = if said.trim().is_empty() { "Buyruq eshitilmadi".into() } else { format!("Tushunmadim: «{}»", said.trim()) };
+            } else {
+                a.busy = true;
+                a.status = "Bajarilmoqda…".into();
+                let tx = a.tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(UiMsg::Acted(actions::run(&acts)));
+                    wake();
+                });
             }
         }
         UiMsg::Engine(Out::Final(text)) => {
+            flush_held(a);
             finished(a);
             let from = langs::base_code(&LANGS[a.lang]);
             if !a.target.is_empty() && !text.is_empty() && a.target != from {
@@ -325,6 +431,7 @@ fn handle(a: &mut App, m: UiMsg) {
             finished(a);
             a.paused = false;
             a.busy = false;
+            a.cmd_mode = false;
             a.status = format!("Xato: {e}");
         }
         UiMsg::Translated(r, original) => {
@@ -342,6 +449,8 @@ fn handle(a: &mut App, m: UiMsg) {
             }
         }
         UiMsg::MicError(e) => {
+            flush_held(a);
+            a.cmd_mode = false;
             let _ = a.engine.send(Cmd::Cancel);
             finished(a);
             a.paused = false;
@@ -415,8 +524,12 @@ unsafe fn draw_text(dc: HDC, s: &str, font: HFONT, color: u32, x: f32, y: f32, w
     // COLORREF is 0x00BBGGRR
     let c = ((color & 0xFF) << 16) | (color & 0xFF00) | ((color >> 16) & 0xFF);
     SetTextColor(dc, c);
-    let t: Vec<u16> = s.encode_utf16().collect();
-    DrawTextW(dc, t.as_ptr(), t.len() as i32, &mut r, flags);
+    // DT_END_ELLIPSIS may write the ellipsis into the buffer it is given (Windows 11 24H2 does, even
+    // without DT_MODIFYSTRING): give it a writable, NUL-terminated buffer with room to spare.
+    let mut t: Vec<u16> = s.encode_utf16().collect();
+    let n = t.len() as i32;
+    t.extend_from_slice(&[0; 8]);
+    DrawTextW(dc, t.as_mut_ptr(), n, &mut r, flags);
 }
 
 unsafe fn paint(a: &App, hdc: HDC) {
@@ -436,7 +549,7 @@ unsafe fn paint(a: &App, hdc: HDC) {
         GdipDeleteBrush(b as *mut GpBrush);
     }
     // border
-    let p = round_rect_path(0.5, 0.5, W * s - 1.0, H * s - 1.0, 14.0 * s);
+    let p = round_rect_path(0.5, 0.5, W * s - 1.0, H * s - 1.0, 10.0 * s);
     let mut pen: *mut GpPen = null_mut();
     GdipCreatePen1(C_BORDER, 1.0 * s, UnitPixel, &mut pen);
     windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, p);
@@ -445,7 +558,7 @@ unsafe fn paint(a: &App, hdc: HDC) {
 
     // microphone
     let (mx, my, mr) = (MIC.0 * s, MIC.1 * s, MIC.2 * s);
-    let col = if a.listening { C_RED } else { C_ACCENT };
+    let col = if a.listening && a.cmd_mode { 0xFF8AB4F8 } else if a.listening { C_RED } else { C_ACCENT };
     if a.listening {
         let lv = a.mic.level();
         fill_circle(g, mx, my, mr * (1.0 + 0.30 * lv), (0x40 << 24) | (col & 0xFFFFFF));
@@ -719,6 +832,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 HK_START => start_rec(a),
                 HK_PAUSE => end_rec(a, true),
                 HK_STOP => end_rec(a, false),
+                HK_CMD => {
+                    if a.listening {
+                        end_rec(a, false);
+                    } else if !a.busy {
+                        a.cmd_mode = true;
+                        a.cmd_buf.clear();
+                        a.cmd_last = std::time::Instant::now();
+                        start_rec(a);
+                        if !a.listening {
+                            a.cmd_mode = false;
+                        } else {
+                            a.status = "Buyruq: gapiring…".into();
+                        }
+                    }
+                }
                 _ => {}
             }
             0
@@ -738,6 +866,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_TIMER => {
+            if a.cmd_mode && a.listening {
+                let idle = a.cmd_last.elapsed().as_secs_f32();
+                if (!a.cmd_buf.is_empty() && idle > 1.8) || idle > 12.0 {
+                    end_rec(a, false);
+                }
+            }
+            if a.held.as_ref().map(|h| h.1.elapsed().as_millis() > 1200).unwrap_or(false) {
+                flush_held(a);
+            }
             redraw(a);
             0
         }
@@ -763,7 +900,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             a.mic.stop();
             let d = tray_data(a);
             Shell_NotifyIconW(NIM_DELETE, &d);
-            for id in [HK_TOGGLE, HK_START, HK_PAUSE, HK_STOP] {
+            for id in [HK_TOGGLE, HK_START, HK_PAUSE, HK_STOP, HK_CMD] {
                 UnregisterHotKey(hwnd, id);
             }
             PostQuitMessage(0);
@@ -775,7 +912,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 // ---- the status square at the top centre of the screen --------------------------------------
 
-const IND: f32 = 76.0;
+const IND: f32 = 44.0;
 
 unsafe extern "system" fn ind_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -820,7 +957,7 @@ unsafe fn indicator_create(inst: HINSTANCE) -> HWND {
         0, 0, IND as i32, IND as i32,
         null_mut(), null_mut(), inst, null(),
     );
-    SetLayeredWindowAttributes(h, 0, 235, LWA_ALPHA);
+    SetLayeredWindowAttributes(h, 0, 140, LWA_ALPHA);
     let corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const _ as *const _, 4);
     h
@@ -863,7 +1000,7 @@ unsafe fn ind_paint(a: &App, hdc: HDC) {
         GdipDeleteBrush(b as *mut GpBrush);
     }
     let listening = a.listening;
-    let col = if listening { 0xFF34C759 } else { 0xFFFFC107 };
+    let col = if listening && a.cmd_mode { 0xFF4DA3FF } else if listening { 0xFF34C759 } else { 0xFFFFC107 };
     // border that breathes with the voice
     let lv = if listening { a.mic.level() } else { 0.0 };
     let bw = (2.0 + 4.0 * lv) * s;
@@ -874,8 +1011,8 @@ unsafe fn ind_paint(a: &App, hdc: HDC) {
     GdipDeletePen(pen);
     GdipDeletePath(p);
 
-    let (cx, cy) = (f / 2.0, f * 0.42);
-    let r = f * 0.2;
+    let (cx, cy) = (f / 2.0, f / 2.0);
+    let r = f * 0.24;
     let mut b: *mut GpSolidFill = null_mut();
     GdipCreateSolidFill(col, &mut b);
     if listening {
@@ -898,10 +1035,6 @@ unsafe fn ind_paint(a: &App, hdc: HDC) {
     GdipDeleteBrush(b as *mut GpBrush);
     GdipDeleteGraphics(g);
 
-    SetBkMode(mem, TRANSPARENT as i32);
-    let label = if listening { "Yozmoqda" } else { "Pauza" };
-    draw_text(mem, label, a.font_small, C_WHITE, 0.0, IND * 0.64, IND, IND * 0.3, s,
-        DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     BitBlt(hdc, 0, 0, n, n, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
     DeleteObject(bmp);
@@ -970,6 +1103,20 @@ fn selftest(args: &[String]) -> i32 {
 fn main() {
     log::install_crash_logging();
     let args: Vec<String> = std::env::args().collect();
+    // --command "Telegramni och": what a voice command would do, without a microphone.
+    if args.len() >= 3 && args[1] == "--command" {
+        let r = commands::parse(&args[2]).map(|app| commands::launch(&app));
+        log::log(&format!("command test «{}»: {:?}", args[2], r));
+        std::process::exit(if matches!(r, Some(Ok(_))) { 0 } else { 1 });
+    }
+    // --act "Bloknotni och": a whole command-mode sentence, without a microphone.
+    if args.len() >= 3 && args[1] == "--act" {
+        let acts = actions::parse_actions(&args[2]);
+        log::log(&format!("act test «{}» → {acts:?}", args[2]));
+        let r = actions::run(&acts);
+        log::log(&format!("act result: {r:?}"));
+        std::process::exit(if r.is_ok() && !acts.is_empty() { 0 } else { 1 });
+    }
     if args.len() >= 5 && args[1] == "--selftest" {
         std::process::exit(selftest(&args));
     }
@@ -1050,6 +1197,10 @@ fn main() {
             models_dir: models_dir(),
             shown: true,
             pos,
+            held: None,
+            cmd_mode: false,
+            cmd_buf: String::new(),
+            cmd_last: std::time::Instant::now(),
         });
         APP = Box::into_raw(boxed);
         let a = app();
@@ -1058,6 +1209,7 @@ fn main() {
             (HK_START, MOD_ALT, VK_Z, "Alt+Z"),
             (HK_PAUSE, MOD_ALT, VK_X, "Alt+X"),
             (HK_STOP, MOD_ALT, VK_C, "Alt+C"),
+            (HK_CMD, MOD_ALT, VK_B, "Alt+B"),
             (HK_TOGGLE, MOD_CONTROL | MOD_SHIFT, VK_SPACE, "Ctrl+Shift+Space"),
         ];
         let mut ok = 0;
@@ -1074,14 +1226,11 @@ fn main() {
             log::log(&format!("models not found in {}", a.models_dir.display()));
         }
 
-        // Place: last position, else bottom centre above the taskbar.
+        // Always start at the bottom centre, just above the taskbar (a dragged position is not kept).
         let (w, h) = ((W * scale) as i32, (H * scale) as i32);
         let mut work: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
-        let (x, y) = match a.pos {
-            Some((x, y)) if x > work.left - w / 2 && x < work.right - w / 2 && y > work.top - 10 && y < work.bottom - h / 2 => (x, y),
-            _ => ((work.left + work.right - w) / 2, work.bottom - h - (24.0 * scale) as i32),
-        };
+        let (x, y) = ((work.left + work.right - w) / 2, work.bottom - h - (24.0 * scale) as i32);
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         tray_add(a);

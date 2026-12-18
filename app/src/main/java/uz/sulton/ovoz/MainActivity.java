@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
     static final String EXTRA_ASK_PHOTOS = "ask_photos";
     private static final int REQ_MIC = 1;
     private static final int REQ_PHOTOS = 2;
+    private static final int REQ_SMS = 3;
 
     private static final int BG = 0xFF000000;
     private static final int CARD = 0xFF1C1D20;
@@ -41,6 +42,8 @@ public class MainActivity extends Activity {
     private Button enableBtn;
     private Button chooseBtn;
     private Button photosBtn;
+    private Button smsBtn;
+    private Button fixBtn;
     private TextView modelState;
 
     @Override
@@ -82,8 +85,22 @@ public class MainActivity extends Activity {
         col.addView(step("4. Rasmlarga ruxsat (ixtiyoriy)",
                 "Skrinshot olganingizda klaviaturada «Skrinshot» chiqadi va uni bir bosishda qo‘yasiz.", photosBtn));
 
+        smsBtn = button(v -> requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS}, REQ_SMS));
+        col.addView(step("5. SMS kodlari (ixtiyoriy)",
+                "Tasdiqlash kodi SMS bilan kelganda klaviaturada faqat raqamlar chiqadi, kod kiritiladigan joyga esa o‘zi qo‘yiladi. "
+                        + "SMS matni saqlanmaydi va hech qayerga yuborilmaydi.", smsBtn));
+
+        fixBtn = button(v -> {
+            android.content.SharedPreferences pr = getSharedPreferences(KeyboardService.PREFS, MODE_PRIVATE);
+            pr.edit().putBoolean(KeyboardService.KEY_AUTOFIX, !pr.getBoolean(KeyboardService.KEY_AUTOFIX, true)).apply();
+            refresh();
+        });
+        col.addView(step("6. Avtomatik tuzatish",
+                "Xato yozilgan so‘z (masalan, «salpm») probel bosilganda o‘zi tuzatiladi. "
+                        + "Orqaga qaytarish: darhol ⌫ bosing yoki tepadagi so‘zni bosing.", fixBtn));
+
         LinearLayout tryCard = card();
-        tryCard.addView(text("5. Sinab ko‘ring", 17, TEXT));
+        tryCard.addView(text("7. Sinab ko‘ring", 17, TEXT));
         TextView hint = text("Pastdagi maydonga bosing, so‘ng ko‘k mikrofon tugmasini bosib gapiring.", 14, MUTED);
         hint.setPadding(0, dp(4), 0, dp(10));
         tryCard.addView(hint);
@@ -165,6 +182,10 @@ public class MainActivity extends Activity {
         mark(enableBtn, enabled(), "Sozlamalarni ochish", "✓ Yoqilgan");
         mark(chooseBtn, selected(), "Tanlash", "✓ Tanlangan");
         mark(photosBtn, photosGranted(), "Ruxsat berish", "✓ Berilgan");
+        mark(fixBtn, getSharedPreferences(KeyboardService.PREFS, MODE_PRIVATE)
+                .getBoolean(KeyboardService.KEY_AUTOFIX, true), "Yoqish", "✓ Yoqilgan (o‘chirish uchun bosing)");
+        mark(smsBtn, checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED,
+                "Ruxsat berish", "✓ Berilgan");
     }
 
     private boolean micGranted() {

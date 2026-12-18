@@ -281,6 +281,111 @@ public final class Predictor {
         return out;
     }
 
+    // ---- autocorrect --------------------------------------------------------
+
+    private String alphabetCache;
+
+    /** Letters of this language's keyboard (apostrophes as '), used to try one-letter fixes. */
+    private String alphabet() {
+        if (alphabetCache == null) {
+            StringBuilder b = new StringBuilder();
+            for (String[] row : lang.rows) {
+                for (String k : row) {
+                    for (int i = 0; i < k.length(); i++) {
+                        char c = k.charAt(i);
+                        char d;
+                        if (isApostrophe(c)) {
+                            d = '\'';
+                        } else if (Character.isLetter(c)) {
+                            d = Character.toLowerCase(c);
+                        } else {
+                            continue;
+                        }
+                        if (b.indexOf(String.valueOf(d)) < 0) {
+                            b.append(d);
+                        }
+                    }
+                }
+            }
+            alphabetCache = b.toString();
+        }
+        return alphabetCache;
+    }
+
+    private int exact(String key) {
+        int i = lowerBound(key);
+        return i < keys.length && keys[i].equals(key) ? i : -1;
+    }
+
+    /**
+     * The word the person most likely meant by {@code typed} (a wrong letter, a missing or extra letter,
+     * two letters swapped), or null when the word looks right or nothing close is known. Careful on
+     * purpose: unknown words stay as they are unless one common word is a single slip away.
+     */
+    public synchronized String correct(String typed, String prev) {
+        if (!loaded || typed == null) {
+            return null;
+        }
+        String key = norm(typed);
+        int n = key.length();
+        if (n < 4 || n > 9) {
+            return null; // long words are often valid forms that the list does not have
+        }
+        for (int i = 0; i < n; i++) {
+            char c = key.charAt(i);
+            if (!Character.isLetter(c) && c != '\'') {
+                return null;
+            }
+        }
+        if (exact(key) >= 0 || userWords.containsKey(typed.toLowerCase(Locale.ROOT))) {
+            return null;
+        }
+        Map<String, Integer> next = nextCounts(prev);
+        String al = alphabet();
+        List<String> vars = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            vars.add(key.substring(0, i) + key.substring(i + 1)); // extra letter
+            if (i < n - 1) {
+                vars.add(key.substring(0, i) + key.charAt(i + 1) + key.charAt(i) + key.substring(i + 2)); // swapped
+            }
+            for (int j = 0; j < al.length(); j++) {
+                if (al.charAt(j) != key.charAt(i)) {
+                    vars.add(key.substring(0, i) + al.charAt(j) + key.substring(i + 1)); // wrong letter
+                }
+            }
+        }
+        for (int i = 0; i <= n; i++) {
+            for (int j = 0; j < al.length(); j++) {
+                vars.add(key.substring(0, i) + al.charAt(j) + key.substring(i)); // missing letter
+            }
+        }
+        long best = -1;
+        int bestIdx = -1;
+        for (String v : vars) {
+            if (v.length() < 3 || v.equals(key)) {
+                continue;
+            }
+            int idx = exact(v);
+            if (idx < 0 || scores[idx] < 150) {
+                continue;
+            }
+            long sc = scores[idx];
+            Integer u = userWords.get(words[idx]);
+            if (u != null) {
+                sc += (long) USER_BOOST * Math.min(u, 20);
+            }
+            Integer b = next.get(words[idx]);
+            if (b != null) {
+                sc += 200_000 + b * 2_000L;
+            }
+            if (sc > best) {
+                best = sc;
+                bestIdx = idx;
+            }
+        }
+        return bestIdx < 0 ? null : matchCase(words[bestIdx], typed);
+    }
+
     /** Up to n likely next words after {@code prev}. */
     public synchronized List<String> predict(String prev, boolean capitalize, int n) {
         Map<String, Integer> next = nextCounts(prev);

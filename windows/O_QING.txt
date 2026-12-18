@@ -17,6 +17,21 @@ ISHLATISH
 - Alt+X — pauza (sariq ⏸). Davom ettirish: yana Alt+Z.
 - Alt+C — to‘xtatish (kvadrat yo‘qoladi).
 - Paneldagi mikrofon tugmasi yoki Ctrl+Shift+Space ham yoqib/o‘chiradi.
+- BUYRUQ REJIMI — Alt+B: bosing, buyruqni ayting, jim qolsangiz (taxminan 2 soniya) bajariladi
+  (yoki yana Alt+B). Tepadagi belgi ko‘k bo‘ladi. Aytganingiz yozilmaydi, bajariladi:
+    "Telegramni och" · "Chrome ni och" · "Bloknotni ishga tushir"
+    "Chrome ni ochib, poiskka Gmail ni och"            (Gmail, YouTube, Google... saytlari)
+    "Chrome ni yop" · "Telegramni yop" · "Oynani yop"  (hozirgi oyna)
+    "Mushuk videosini qidir" · "YouTubeda mushuk videolarini qidir"
+    "Yuborish tugmasini bos" · "Kirish ni bos"          (oynadagi tugmani nomi bo‘yicha bosadi)
+    "Yangi vkladka" · "Vkladkani yop" · "Orqaga" · "Pastga" · "Enter" · "Nusxa ol" · "Qo‘y"
+    "Telegramni och, keyin Aliga salom deb yubor"       (Telegram'da Ali chatini ochib yuboradi)
+    "Aliga salom deb yoz"                               (faqat yozadi, yubormaydi)
+    "Bu chatga rahmat deb yubor"                        (ochiq turgan chatga)
+  Bir gapda bir nechta ishni "keyin" yoki "ochib" bilan bog‘lash mumkin.
+  Telegram'da chat qidirish Ctrl+K orqali bo‘ladi; ism noaniq bo‘lsa boshqa chatga tushishi
+  mumkin — avval "Saqlangan xabarlar" bilan sinab ko‘ring.
+- Alt+Z rejimida faqat qisqa "… och" buyruqlari ishlaydi (dastur ochiladi).
 - Ishlamasa: o‘ng tugma -> "Xatolar jurnalini ochish" va jurnalni yuboring.
 - Til: paneldagi til tugmasi. Tarjima: "Tarjima" tugmasi (EN, RU, UZ, TJ) — gapirganingiz
   tarjima qilinib yoziladi (tarjima uchun internet kerak).
