@@ -281,6 +281,134 @@ public final class Predictor {
         return out;
     }
 
+    // ---- cleaning what the recognizer wrote -----------------------------------------
+
+    private static String turkish(String w) {
+        StringBuilder b = new StringBuilder(w.length() + 4);
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            switch (c) {
+                case 'ş': b.append("sh"); break;
+                case 'Ş': b.append("Sh"); break;
+                case 'ç': b.append("ch"); break;
+                case 'Ç': b.append("Ch"); break;
+                case 'ı': b.append('i'); break;
+                case 'İ': b.append('I'); break;
+                case 'ö': b.append("o\u02bb"); break;
+                case 'Ö': b.append("O\u02bb"); break;
+                case 'ü': b.append('u'); break;
+                case 'Ü': b.append('U'); break;
+                case 'ğ': b.append("g\u02bb"); break;
+                case 'Ğ': b.append("G\u02bb"); break;
+                case 'ä': b.append('a'); break;
+                default: b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
+    /** The letter that sounds like c to the recognizer (p/b, t/d, k/q, x/h), or 0. */
+    private static char soundAlike(char c) {
+        switch (c) {
+            case 'p': return 'b';
+            case 'b': return 'p';
+            case 't': return 'd';
+            case 'd': return 't';
+            case 'k': return 'q';
+            case 'q': return 'k';
+            case 'x': return 'h';
+            case 'h': return 'x';
+            default: return 0;
+        }
+    }
+
+    /**
+     * Fixes the usual slips of the Uzbek recognizer in a text, word by word, leaving punctuation and capitals:
+     * Turkish look-alike letters (ö ş ç ğ ı), a missing o' / g' (ozim → oʻzim) and a sound-alike letter
+     * (kitop → kitob, rahmad → rahmat), the last two only when the word is not in the list and one change
+     * gives a common word. Only for Latin Uzbek.
+     */
+    public synchronized String cleanAsr(String text) {
+        if (!loaded || lang != Lang.UZ_LATN || text == null || text.isEmpty()) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length() + 8);
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            char c = text.charAt(i);
+            if (Character.isLetter(c) || isApostrophe(c)) {
+                int j = i;
+                while (j < n && (Character.isLetter(text.charAt(j)) || isApostrophe(text.charAt(j)))) {
+                    j++;
+                }
+                out.append(cleanWord(text.substring(i, j)));
+                i = j;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private String cleanWord(String w) {
+        String t = turkish(w);
+        String k = norm(t);
+        if (k.length() < 3 || exact(k) >= 0) {
+            return t;
+        }
+        // a missing o' / g'
+        List<Integer> pos = new ArrayList<>();
+        for (int i = 0; i < k.length() && pos.size() < 6; i++) {
+            char c = k.charAt(i);
+            if ((c == 'o' || c == 'g') && (i + 1 == k.length() || k.charAt(i + 1) != '\'')) {
+                pos.add(i + 1);
+            }
+        }
+        int best = -1;
+        for (int a = 0; a < pos.size(); a++) {
+            best = pickBetter(best, withApostrophes(k, pos.get(a), -1));
+            for (int b = a + 1; b < pos.size(); b++) {
+                best = pickBetter(best, withApostrophes(k, pos.get(a), pos.get(b)));
+            }
+        }
+        if (best >= 0) {
+            return matchCase(words[best], t);
+        }
+        // one sound-alike letter in a word that is not known
+        if (k.length() >= 4) {
+            for (int i = 0; i < k.length(); i++) {
+                char alt = soundAlike(k.charAt(i));
+                if (alt != 0) {
+                    String v = k.substring(0, i) + alt + k.substring(i + 1);
+                    int idx = exact(v);
+                    if (idx >= 0 && scores[idx] >= 500 && (best < 0 || scores[idx] > scores[best])) {
+                        best = idx;
+                    }
+                }
+            }
+            if (best >= 0) {
+                return matchCase(words[best], t);
+            }
+        }
+        return t;
+    }
+
+    private static String withApostrophes(String k, int p1, int p2) {
+        StringBuilder b = new StringBuilder(k);
+        if (p2 >= 0) {
+            b.insert(p2, '\'');
+        }
+        b.insert(p1, '\'');
+        return b.toString();
+    }
+
+    private int pickBetter(int best, String variant) {
+        int idx = exact(variant);
+        return idx >= 0 && (best < 0 || scores[idx] > scores[best]) ? idx : best;
+    }
+
     // ---- autocorrect --------------------------------------------------------
 
     private String alphabetCache;

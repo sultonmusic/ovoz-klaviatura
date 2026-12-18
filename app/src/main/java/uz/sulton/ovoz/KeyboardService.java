@@ -236,6 +236,15 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         refreshSoon();
     }
 
+    /** Cleans the usual recognizer slips (see Predictor.cleanAsr); Latin Uzbek only, with autocorrect on. */
+    private String fixDictation(String s) {
+        if (lang != Lang.UZ_LATN || s == null || s.isEmpty() || !autoFixOn()) {
+            return s;
+        }
+        Predictor p = Predictor.get(this, lang, null);
+        return p == null ? s : p.cleanAsr(s);
+    }
+
     private View updateChip() {
         LinearLayout chip = chipBase();
         ImageView ic = new ImageView(this);
@@ -1970,7 +1979,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
     @Override
     public void onText(String committed, String partial) {
-        String text = join(committed, partial);
+        String text = fixDictation(join(committed, partial));
         if (preview != null) {
             preview.setText(text);
         }
@@ -1992,7 +2001,8 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     @Override
-    public void onFinal(String text) {
+    public void onFinal(String raw) {
+        final String text = fixDictation(raw);
         if (micButton != null) {
             micButton.setLevel(0);
         }
