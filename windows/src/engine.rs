@@ -168,6 +168,9 @@ fn load(dir: &PathBuf, pack: &str) -> Result<Models, String> {
 /// Applies events; true when the visible text changed.
 fn apply(l: &mut Live, events: Vec<Event>, notify: &dyn Fn(Out)) -> bool {
     let mut changed = false;
+    // Words were committed and no newer partial followed in this batch: the old partial still holds
+    // those very words, and showing it again repeats them ("Salom. Ishladi. Salom ishladi").
+    let mut stale = false;
     for e in events {
         match e {
             Event::Commit(ws) => {
@@ -181,9 +184,11 @@ fn apply(l: &mut Live, events: Vec<Event>, notify: &dyn Fn(Out)) -> bool {
                 l.committed.push_str(&t);
                 l.any_text = true;
                 changed = true;
+                stale = true;
                 notify(Out::Commit(t));
             }
             Event::Partial { open, tail } => {
+                stale = false;
                 let mut p = words_text(&open);
                 let t = words_text(&tail);
                 if !t.is_empty() {
@@ -202,6 +207,10 @@ fn apply(l: &mut Live, events: Vec<Event>, notify: &dyn Fn(Out)) -> bool {
             }
             _ => {}
         }
+    }
+    if stale && !l.partial.is_empty() {
+        l.partial.clear();
+        changed = true;
     }
     if changed {
         notify(Out::Live { committed: l.committed.clone(), partial: l.partial.clone() });

@@ -161,6 +161,9 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         super.onStartInputView(info, restarting);
         capsLock = false;
         autoSpace = false;
+        trActive = false;
+        trBuf.setLength(0);
+        trResultText = "";
         int cls = info.inputType & EditorInfo.TYPE_MASK_CLASS;
         boolean numeric = cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE
                 || cls == EditorInfo.TYPE_CLASS_DATETIME;
@@ -328,6 +331,9 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             Recognizer.get().stop();
         }
         mode = m;
+        if (m != Mode.LETTERS && m != Mode.SYMBOLS) {
+            trActive = false; // the translate window lives only on the letter / symbol keys
+        }
         hideBubble();
         // the functions panel takes the whole keyboard (no bottom key row): three roomy rows of tiles
         boolean tools = m == Mode.TOOLS || m == Mode.LANGS || m == Mode.CLIPBOARD || m == Mode.SAVED
@@ -341,7 +347,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
         bottom.setVisibility(tools ? View.GONE : View.VISIBLE);
         ViewGroup.LayoutParams plp = panel.getLayoutParams();
-        int ph = dp(rowDp() * (tools ? 4 : 3));
+        int ph = dp(rowDp() * (tools ? 4 : 3) + (trActive && !tools ? 76 : 0));
         if (plp != null && plp.height != ph) {
             plp.height = ph;
             panel.setLayoutParams(plp);
@@ -380,10 +386,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 panel.addView(emojiPanel());
                 break;
             case SYMBOLS:
-                panel.addView(keysPanel(Lang.SYMBOLS));
+                panel.addView(trWrap(keysPanel(Lang.SYMBOLS)));
                 break;
             default:
-                panel.addView(keysPanel(lang.rows));
+                panel.addView(trWrap(keysPanel(lang.rows)));
                 break;
         }
         buildStrip();
@@ -400,9 +406,13 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private void buildStrip() {
         strip.removeAllViews();
         boolean toolsOpen = mode != Mode.LETTERS && mode != Mode.SYMBOLS && mode != Mode.VOICE;
-        View left = circle(mode == Mode.VOICE ? "@keyboard" : (toolsOpen ? "@close" : "@grid"), 20, false);
+        View left = circle(trActive ? "@back" : mode == Mode.VOICE ? "@keyboard" : (toolsOpen ? "@close" : "@grid"), 20, false);
         left.setOnClickListener(v -> {
             haptic(v);
+            if (trActive) {
+                exitTranslate();
+                return;
+            }
             setMode(typing() ? Mode.TOOLS : Mode.LETTERS);
         });
         if (mode == Mode.TOOLS && left.getBackground() instanceof GradientDrawable) {
@@ -415,9 +425,13 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         center.setGravity(Gravity.CENTER);
         strip.addView(center, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
-        View mic = circle("@mic", 18, mode == Mode.VOICE);
+        View mic = circle(trActive ? "@done" : "@mic", 18, mode == Mode.VOICE || trActive);
         mic.setOnClickListener(v -> {
             haptic(v);
+            if (trActive) {
+                trCommit(); // put the translation into the field
+                return;
+            }
             if (mode != Mode.VOICE) {
                 setMode(Mode.VOICE);
             }
@@ -447,6 +461,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (flashText != null) {
             center.addView(label(flashText, 14, t.text), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        if (trActive && typing()) {
+            addTrChips();
             return;
         }
         if (mode == Mode.TOOLS) {
@@ -1661,6 +1679,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void typeText(String s) {
+        if (trActive) {
+            trType(s);
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
@@ -1694,6 +1716,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void space() {
+        if (trActive) {
+            if (trBuf.length() > 0 && trBuf.charAt(trBuf.length() - 1) != ' ') {
+                trType(" ");
+            }
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
@@ -1720,6 +1748,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void deleteOne() {
+        if (trActive) {
+            trBackspace();
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
@@ -1745,6 +1777,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void enter() {
+        if (trActive) {
+            trCommit();
+            return;
+        }
         EditorInfo info = getCurrentInputEditorInfo();
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
@@ -2202,6 +2238,265 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
     }
 
+    // ---- the translate window (like Gboard's): type here, the translation goes into the field --------
+
+    private boolean trActive;
+    private final StringBuilder trBuf = new StringBuilder();
+    private String trResultText = "";
+    private int trSeq;
+    private TextView trField;
+    private TextView trResult;
+    private final Runnable trRun = this::trTranslate;
+
+    private static String langName(String code) {
+        switch (code) {
+            case "auto": return "Avtomatik";
+            case "en": return "Inglizcha";
+            case "ru": return "Ruscha";
+            case "uz": return "O‘zbekcha";
+            case "tg": return "Tojikcha";
+            default: return code.toUpperCase(Locale.ROOT);
+        }
+    }
+
+    private String trSrc() {
+        return prefs().getString("tr_src", "auto");
+    }
+
+    private void enterTranslate() {
+        trBuf.setLength(0);
+        trResultText = "";
+        trActive = true;
+        setMode(Mode.LETTERS);
+    }
+
+    private void exitTranslate() {
+        trActive = false;
+        trBuf.setLength(0);
+        trResultText = "";
+        trSeq++;
+        ui.removeCallbacks(trRun);
+        setMode(Mode.LETTERS);
+    }
+
+    /** The box above the keys: the little text field and the translation under it. */
+    private View trWrap(View keys) {
+        if (!trActive) {
+            return keys;
+        }
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        trField = new TextView(this);
+        trField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        trField.setTextColor(t.text);
+        trField.setHintTextColor(t.hint);
+        trField.setHint("Tarjima qilish uchun shu yerga matn kiriting");
+        trField.setGravity(Gravity.CENTER_VERTICAL);
+        trField.setMaxLines(2);
+        trField.setPadding(dp(14), 0, dp(14), 0);
+        GradientDrawable border = new GradientDrawable();
+        border.setCornerRadius(dp(14));
+        border.setStroke(dp(2), t.accent);
+        border.setColor(0);
+        trField.setBackground(border);
+        LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        fl.setMargins(dp(3), dp(2), dp(3), 0);
+        v.addView(trField, fl);
+        trResult = label("", 14, t.accent);
+        trResult.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        trResult.setPadding(dp(16), 0, dp(12), 0);
+        trResult.setSingleLine(true);
+        trResult.setEllipsize(TextUtils.TruncateAt.END);
+        trResult.setOnClickListener(x -> {
+            haptic(x);
+            trCommit();
+        });
+        v.addView(trResult, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)));
+        v.addView(keys);
+        trShow();
+        return v;
+    }
+
+    private void trShow() {
+        if (trField != null) {
+            trField.setText(trBuf.toString());
+        }
+        if (trResult != null) {
+            if (!trResultText.isEmpty()) {
+                trResult.setText(trResultText + "   ✓ qo‘yish");
+                trResult.setTextColor(t.accent);
+            } else {
+                trResult.setText(trBuf.length() == 0 ? "Tarjima shu yerda chiqadi" : "Tarjima qilinmoqda…");
+                trResult.setTextColor(t.hint);
+            }
+        }
+    }
+
+    private void trType(String s) {
+        trBuf.append(s);
+        if (mode == Mode.LETTERS && shift && !capsLock) {
+            shift = false;
+            updateLetterLabels();
+        }
+        trChanged();
+    }
+
+    private void trBackspace() {
+        int n = trBuf.length();
+        if (n == 0) {
+            return;
+        }
+        boolean pair = n >= 2 && Character.isSurrogatePair(trBuf.charAt(n - 2), trBuf.charAt(n - 1));
+        trBuf.setLength(n - (pair ? 2 : 1));
+        trChanged();
+    }
+
+    private void trChanged() {
+        trResultText = "";
+        trSeq++;
+        trShow();
+        ui.removeCallbacks(trRun);
+        if (trBuf.toString().trim().length() > 0) {
+            ui.postDelayed(trRun, 700); // translate once the typing pauses
+        }
+    }
+
+    private void trTranslate() {
+        final String text = trBuf.toString().trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        final int seq = ++trSeq;
+        final String from = trSrc();
+        final String to = trTarget();
+        if (from.equals(to)) {
+            trResultText = text;
+            trShow();
+            return;
+        }
+        Translator.translate(text, from, to, new Translator.Done() {
+            @Override
+            public void ok(String r) {
+                if (seq == trSeq && trActive) {
+                    trResultText = r;
+                    trShow();
+                }
+            }
+
+            @Override
+            public void fail(String m) {
+                if (seq == trSeq && trActive && trResult != null) {
+                    trResult.setText(m);
+                    trResult.setTextColor(t.red);
+                }
+            }
+        });
+    }
+
+    /** Puts the translation into the field the person is writing in (translating first if it is not ready). */
+    private void trCommit() {
+        if (trBuf.toString().trim().isEmpty()) {
+            return;
+        }
+        if (!trResultText.isEmpty()) {
+            trInsert(trResultText);
+            return;
+        }
+        ui.removeCallbacks(trRun);
+        final int seq = ++trSeq;
+        final String text = trBuf.toString().trim();
+        if (trSrc().equals(trTarget())) {
+            trInsert(text);
+            return;
+        }
+        Translator.translate(text, trSrc(), trTarget(), new Translator.Done() {
+            @Override
+            public void ok(String r) {
+                if (seq == trSeq && trActive) {
+                    trInsert(r);
+                }
+            }
+
+            @Override
+            public void fail(String m) {
+                if (seq == trSeq && trActive && trResult != null) {
+                    trResult.setText(m);
+                    trResult.setTextColor(t.red);
+                }
+            }
+        });
+    }
+
+    private void trInsert(String r) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) {
+            finishComposing(ic);
+            ic.commitText(r + " ", 1);
+        }
+        exitTranslate();
+        flash("Tarjima qo‘yildi");
+    }
+
+    private TextView trChip(String text, View.OnClickListener l) {
+        TextView c = label(text, 15, t.text);
+        c.setPadding(dp(16), 0, dp(16), 0);
+        c.setBackground(roundBg(t.closeBg, dp(20)));
+        c.setOnClickListener(l);
+        return c;
+    }
+
+    /** Top of the window: [from language] ⇄ [to language]; "Avtomatik" finds the language by itself. */
+    private void addTrChips() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        center.addView(trChip(langName(trSrc()), v -> {
+            haptic(v);
+            String[] order = {"auto", "uz", "ru", "en", "tg"};
+            int at = 0;
+            for (int k = 0; k < order.length; k++) {
+                if (order[k].equals(trSrc())) {
+                    at = k;
+                }
+            }
+            prefs().edit().putString("tr_src", order[(at + 1) % order.length]).apply();
+            trChanged();
+            refreshStrip();
+        }), lp);
+        ImageView sw = new ImageView(this);
+        sw.setImageDrawable(Icons.drawable("swap", t.text));
+        sw.setPadding(dp(8), dp(8), dp(8), dp(8));
+        sw.setOnClickListener(v -> {
+            haptic(v);
+            String src = trSrc();
+            String dst = trTarget();
+            if (src.equals("auto")) { // nothing to swap with: the target becomes the source
+                src = dst;
+                dst = langCode(lang).equals(dst) ? "en" : langCode(lang);
+            } else {
+                String tmp = src;
+                src = dst;
+                dst = tmp;
+            }
+            prefs().edit().putString("tr_src", src).putString("tr_target", dst).apply();
+            trChanged();
+            refreshStrip();
+        });
+        center.addView(sw, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        center.addView(trChip(langName(trTarget()), v -> {
+            haptic(v);
+            String cur = trTarget();
+            int at = 0;
+            for (int k = 0; k < Translator.TARGETS.length; k++) {
+                if (Translator.TARGETS[k][0].equals(cur)) {
+                    at = k;
+                }
+            }
+            prefs().edit().putString("tr_target", Translator.TARGETS[(at + 1) % Translator.TARGETS.length][0]).apply();
+            trChanged();
+            refreshStrip();
+        }), lp);
+    }
+
     // ---- translation languages in the functions strip ----------------------------------
 
     /** The language to translate into: EN → RU → UZ → TJ → EN … */
@@ -2249,11 +2544,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }, null), lp);
         center.addView(toolButton("translate", Translator.label(trTarget()), v -> {
             haptic(v);
-            translateField();
+            enterTranslate();
         }, v -> {
             haptic(v);
-            nextTarget();
-            flash("Tarjima tili: " + Translator.label(trTarget()));
+            translateField(); // hold: translate the text that is already in the field, in place
             return true;
         }), lp);
         center.addView(toolButton("settings", null, v -> {

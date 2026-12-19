@@ -130,6 +130,9 @@ final class Icons {
                 c.drawArc(new RectF(5, 5, 19, 19), 50, 280, false, p);
                 line(c, p, 17, 2.5f, 17, 6.5f, 17, 6.5f, 13, 6.5f);
                 break;
+            case "back":
+                line(c, p, 19, 12, 5, 12, 11, 6, 5, 12, 5, 12, 11, 18);
+                break;
             case "chevron":
                 line(c, p, 9, 6, 15, 12, 15, 12, 9, 18);
                 break;

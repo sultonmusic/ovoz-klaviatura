@@ -221,6 +221,9 @@ public final class Recognizer {
 
     private boolean apply(String json) throws Exception {
         final boolean[] changed = {false};
+        // Set when words were committed and no newer "partial" followed in the same batch: the old partial
+        // still holds those very words, so showing it again would repeat them ("Salom. Ishladi. Salom ishladi").
+        final boolean[] stale = {false};
         Transcript.dispatch(json, new Transcript.Sink() {
             @Override
             public void commit(String text) {
@@ -230,10 +233,12 @@ public final class Recognizer {
                 committed.append(text);
                 anyText = true;
                 changed[0] = true;
+                stale[0] = true;
             }
 
             @Override
             public void partial(String text) {
+                stale[0] = false;
                 if (!text.equals(partial)) {
                     partial = text;
                     if (!text.isEmpty()) {
@@ -248,6 +253,10 @@ public final class Recognizer {
                 // fixed to one language: nothing to do
             }
         });
+        if (stale[0] && !partial.isEmpty()) {
+            partial = "";
+            changed[0] = true;
+        }
         return changed[0];
     }
 
