@@ -395,6 +395,9 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             haptic(v);
             setMode(typing() ? Mode.TOOLS : Mode.LETTERS);
         });
+        if (mode == Mode.TOOLS && left.getBackground() instanceof GradientDrawable) {
+            ((GradientDrawable) left.getBackground()).setColor(0xFF0D4A7A);
+        }
         strip.addView(left, square(42));
 
         center = new LinearLayout(this);
@@ -434,6 +437,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (flashText != null) {
             center.addView(label(flashText, 14, t.text), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        if (mode == Mode.TOOLS) {
+            addToolbar(); // in place of the "Funksiyalar" title: icon buttons, translate among them
             return;
         }
         if (!typing()) {
@@ -651,28 +658,90 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         p.setOrientation(LinearLayout.VERTICAL);
         p.setPadding(dp(2), dp(2), dp(2), 0);
         String tr = translateTo.isEmpty() ? "o‘chiq" : "→ " + Translator.label(translateTo);
-        String[][] tiles = {
-                {"@clip", "Bufer", "clip"}, {"@image", "Skrinshotlar", "shots"}, {"@smile", "Emoji", "emoji"},
-                {"@mic", "Ovozli tarjima " + tr, "vtr"}, {"@translate", "Matnni tarjima → " + Translator.label(trTarget()), "ttr"},
-                {"@star", "Saqlanganlar", "saved"},
-                {"@save", "Matnni saqlash", "savecur"}, {"@settings", "Sozlamalar", "settings"},
-                {"@globe", "Tarjima tili → " + Translator.label(trTarget()), "tlang"}};
-        // pills in two columns, like Gboard's menu: icon, name, and an arrow when it opens a list
-        for (int row = 0; row < 5; row++) {
-            LinearLayout r = new LinearLayout(this);
-            r.setOrientation(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < 2; c++) {
-                int idx = row * 2 + c;
-                if (idx >= tiles.length || tiles[idx][2].isEmpty()) {
-                    r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                    continue;
+        String target = Translator.label(trTarget());
+        // two pages of six; swipe right-to-left for the second one
+        String[][][] pages = {
+                {{"@clip", "Bufer (matn, skrinshot)", "clip"}, {"@smile", "Emoji", "emoji"},
+                        {"@star", "Saqlanganlar", "saved"}, {"@mic", "Ovozli tarjima " + tr, "vtr"},
+                        {"@translate", "Matnni tarjima → " + target, "ttr"}, {"@save", "Matnni saqlash", "savecur"}},
+                {{"@image", "Skrinshotlar", "shots"}, {"@globe", "Tarjima tili → " + target, "tlang"},
+                        {"@keyboard", "Tillar", "langs"},
+                        {"@done", "Avto-tuzatish: " + (autoFixOn() ? "yoqiq" : "o‘chiq"), "autofix"},
+                        {"@settings", "Sozlamalar", "settings"}, {"@grid", "Boshqa klaviatura", "other"}}};
+        final int pageW = getResources().getDisplayMetrics().widthPixels - dp(4);
+        final HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout all = new LinearLayout(this);
+        all.setOrientation(LinearLayout.HORIZONTAL);
+        for (String[][] items : pages) {
+            LinearLayout page = new LinearLayout(this);
+            page.setOrientation(LinearLayout.VERTICAL);
+            for (int row = 0; row < 3; row++) {
+                LinearLayout r = new LinearLayout(this);
+                r.setOrientation(LinearLayout.HORIZONTAL);
+                for (int c = 0; c < 2; c++) {
+                    String[] tile = items[row * 2 + c];
+                    r.addView(tile(tile[0], tile[1], tile[2]), new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.MATCH_PARENT, 1));
                 }
-                String[] tile = tiles[idx];
-                r.addView(tile(tile[0], tile[1], tile[2]), new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.MATCH_PARENT, 1));
+                page.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62)));
             }
-            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+            all.addView(page, new LinearLayout.LayoutParams(pageW, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        hs.addView(all);
+        p.addView(hs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62 * 3)));
+
+        // page dots
+        final LinearLayout dots = new LinearLayout(this);
+        dots.setOrientation(LinearLayout.HORIZONTAL);
+        dots.setGravity(Gravity.CENTER);
+        final View[] dot = new View[pages.length];
+        for (int k = 0; k < pages.length; k++) {
+            dot[k] = new View(this);
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(7), dp(7));
+            dl.setMargins(dp(4), 0, dp(4), 0);
+            dots.addView(dot[k], dl);
+        }
+        p.addView(dots, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)));
+
+        final int[] shown = {-1};
+        final boolean[] touching = {false};
+        final Runnable paint = () -> {
+            int cur = Math.max(0, Math.min(pages.length - 1, Math.round(hs.getScrollX() / (float) pageW)));
+            if (cur != shown[0]) {
+                shown[0] = cur;
+                for (int k = 0; k < dot.length; k++) {
+                    dot[k].setBackground(roundBg(k == cur ? t.text : t.hint, dp(4)));
+                }
+            }
+        };
+        final Runnable snap = () -> {
+            if (touching[0]) {
+                return;
+            }
+            int page = Math.max(0, Math.min(pages.length - 1, Math.round(hs.getScrollX() / (float) pageW)));
+            if (hs.getScrollX() != page * pageW) {
+                hs.smoothScrollTo(page * pageW, 0);
+            }
+        };
+        hs.setOnTouchListener((v, ev) -> {
+            int a = ev.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                touching[0] = true;
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                touching[0] = false;
+                v.removeCallbacks(snap);
+                v.postDelayed(snap, 140);
+            }
+            return false;
+        });
+        hs.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            paint.run();
+            v.removeCallbacks(snap);
+            v.postDelayed(snap, 140);
+        });
+        paint.run();
         return p;
     }
 
@@ -681,7 +750,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         v.setOrientation(LinearLayout.HORIZONTAL);
         v.setGravity(Gravity.CENTER_VERTICAL);
         v.setPadding(dp(14), 0, dp(8), 0);
-        boolean on = action.equals("vtr") && !translateTo.isEmpty();
+        boolean on = (action.equals("vtr") && !translateTo.isEmpty()) || (action.equals("autofix") && autoFixOn());
         v.setBackground(roundBg(on ? t.accent : t.key, dp(20)));
         LinearLayout.LayoutParams m = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
@@ -690,13 +759,14 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         ImageView iv = new ImageView(this);
         iv.setImageDrawable(Icons.drawable(icon.startsWith("@") ? icon.substring(1) : "close", fg));
         v.addView(iv, new LinearLayout.LayoutParams(dp(22), dp(22)));
-        TextView l = label(text, 13, fg);
+        TextView l = label(text, 14, fg);
         l.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         l.setSingleLine(true);
         l.setEllipsize(TextUtils.TruncateAt.END);
         l.setPadding(dp(10), 0, dp(2), 0);
         v.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        if (action.equals("clip") || action.equals("shots") || action.equals("emoji") || action.equals("saved")) {
+        if (action.equals("clip") || action.equals("shots") || action.equals("emoji") || action.equals("saved")
+                || action.equals("langs")) {
             ImageView ch = new ImageView(this);
             ch.setImageDrawable(Icons.drawable("chevron", on ? t.onAccent : t.hint));
             v.addView(ch, new LinearLayout.LayoutParams(dp(20), dp(20)));
@@ -734,23 +804,19 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 case "ttr":
                     translateField();
                     break;
-                case "tlang": {
-                    // next translation language: EN → RU → UZ → TJ → EN …
-                    String cur = trTarget();
-                    int at = 0;
-                    for (int k = 0; k < Translator.TARGETS.length; k++) {
-                        if (Translator.TARGETS[k][0].equals(cur)) {
-                            at = k;
-                        }
-                    }
-                    String next = Translator.TARGETS[(at + 1) % Translator.TARGETS.length][0];
-                    prefs().edit().putString("tr_target", next).apply();
-                    if (!translateTo.isEmpty()) {
-                        setTranslateTo(next);
-                    }
+                case "tlang":
+                    nextTarget();
+                    break;
+                case "langs":
+                    setMode(Mode.LANGS);
+                    break;
+                case "autofix":
+                    prefs().edit().putBoolean(KEY_AUTOFIX, !autoFixOn()).apply();
                     setMode(Mode.TOOLS);
                     break;
-                }
+                case "other":
+                    picker();
+                    break;
                 default: {
                     Intent in = new Intent(this, MainActivity.class);
                     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -767,6 +833,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(4), dp(2), dp(4), dp(4));
         sv.addView(list);
+        addShotsRow(list); // screenshots first, then the copied texts
         List<String> items = clips.items();
         if (items.isEmpty()) {
             list.addView(label("Hali hech narsa nusxalanmagan. Biror matnni nusxalang — u shu yerda chiqadi.",
@@ -914,6 +981,14 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private View shotsPanel() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        addShotsRow(box);
+        return box;
+    }
+
+    /** The newest screenshots in a row (or the button that asks for permission to see them). */
+    private void addShotsRow(LinearLayout parent) {
         if (!clips.canReadImages()) {
             LinearLayout v = new LinearLayout(this);
             v.setOrientation(LinearLayout.VERTICAL);
@@ -931,13 +1006,14 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
             lp.topMargin = dp(10);
             v.addView(b, lp);
-            return v;
+            parent.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(90)));
+            return;
         }
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+        row.setPadding(dp(4), dp(4), dp(4), dp(6));
         hs.addView(row);
         new Thread(() -> {
             List<Clips.Shot> shots = clips.screenshots(12);
@@ -955,7 +1031,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                         haptic(v);
                         insertShot(s);
                     });
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(80), dp(140));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(112));
                     lp.setMargins(dp(4), 0, dp(4), 0);
                     row.addView(img, lp);
                     new Thread(() -> {
@@ -967,7 +1043,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 }
             });
         }, "ovoz-shots").start();
-        return hs;
+        parent.addView(hs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private View emojiPanel() {
@@ -1871,6 +1947,68 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         fixOriginal = null;
         autoSpace = false;
         return true;
+    }
+
+    // ---- translation languages in the functions strip ----------------------------------
+
+    /** The language to translate into: EN → RU → UZ → TJ → EN … */
+    private void nextTarget() {
+        String cur = trTarget();
+        int at = 0;
+        for (int k = 0; k < Translator.TARGETS.length; k++) {
+            if (Translator.TARGETS[k][0].equals(cur)) {
+                at = k;
+            }
+        }
+        String next = Translator.TARGETS[(at + 1) % Translator.TARGETS.length][0];
+        prefs().edit().putString("tr_target", next).apply();
+        if (!translateTo.isEmpty()) {
+            setTranslateTo(next);
+        }
+        setMode(Mode.TOOLS);
+    }
+
+    /** A plain icon button for the toolbar; {@code badge} is a few letters in the corner (may be null). */
+    private View toolButton(String icon, String badge, View.OnClickListener click, View.OnLongClickListener hold) {
+        FrameLayout f = new FrameLayout(this);
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(Icons.drawable(icon, 0xFFC4C7CC));
+        f.addView(iv, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+        if (badge != null) {
+            TextView b = label(badge, 10, t.accent);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            f.addView(b, new FrameLayout.LayoutParams(dp(22), dp(14), Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM));
+        }
+        f.setBackground(pressable());
+        f.setOnClickListener(click);
+        if (hold != null) {
+            f.setOnLongClickListener(hold);
+        }
+        return f;
+    }
+
+    /** Like Gboard's top row: emoji, translate (tap: translate the text; hold: next language), settings. */
+    private void addToolbar() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        center.addView(toolButton("smile", null, v -> {
+            haptic(v);
+            setMode(Mode.EMOJI);
+        }, null), lp);
+        center.addView(toolButton("translate", Translator.label(trTarget()), v -> {
+            haptic(v);
+            translateField();
+        }, v -> {
+            haptic(v);
+            nextTarget();
+            flash("Tarjima tili: " + Translator.label(trTarget()));
+            return true;
+        }), lp);
+        center.addView(toolButton("settings", null, v -> {
+            haptic(v);
+            Intent in = new Intent(this, MainActivity.class);
+            in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(in);
+        }, null), lp);
     }
 
     private View undoChip() {

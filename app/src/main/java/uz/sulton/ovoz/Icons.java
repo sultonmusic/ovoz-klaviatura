@@ -105,6 +105,9 @@ final class Icons {
                 rr(c, p, 4, 13.5f, 10.5f, 20, 1.8f);
                 rr(c, p, 13.5f, 13.5f, 20, 20, 1.8f);
                 break;
+            case "swap":
+                line(c, p, 4, 9, 19, 9, 15, 5, 19, 9, 15, 13, 20, 15, 5, 15, 9, 11, 5, 15, 9, 19);
+                break;
             case "chevron":
                 line(c, p, 9, 6, 15, 12, 15, 12, 9, 18);
                 break;
