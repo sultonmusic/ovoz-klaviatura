@@ -108,6 +108,28 @@ final class Icons {
             case "swap":
                 line(c, p, 4, 9, 19, 9, 15, 5, 19, 9, 15, 13, 20, 15, 5, 15, 9, 11, 5, 15, 9, 19);
                 break;
+            case "theme": {
+                c.drawCircle(12, 12, 9, p);
+                Paint.Style old = p.getStyle();
+                p.setStyle(Paint.Style.FILL);
+                c.drawArc(new RectF(3, 3, 21, 21), 90, 180, true, p);
+                p.setStyle(old);
+                break;
+            }
+            case "size":
+                line(c, p, 3, 19, 8.5f, 5, 8.5f, 5, 14, 19, 5.5f, 14, 11.5f, 14, 15.5f, 19, 18.5f, 11.5f, 18.5f, 11.5f, 21.5f, 19);
+                break;
+            case "height":
+                line(c, p, 12, 4, 12, 20, 8, 8, 12, 4, 12, 4, 16, 8, 8, 16, 12, 20, 12, 20, 16, 16);
+                break;
+            case "phone":
+                rr(c, p, 7, 3, 17, 21, 2.5f);
+                line(c, p, 10.5f, 18, 13.5f, 18, 3.5f, 9, 3.5f, 15, 20.5f, 9, 20.5f, 15);
+                break;
+            case "reset":
+                c.drawArc(new RectF(5, 5, 19, 19), 50, 280, false, p);
+                line(c, p, 17, 2.5f, 17, 6.5f, 17, 6.5f, 13, 6.5f);
+                break;
             case "chevron":
                 line(c, p, 9, 6, 15, 12, 15, 12, 9, 18);
                 break;

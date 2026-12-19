@@ -240,7 +240,7 @@ final class Clips {
                 : s.mime.contains("webp") ? ".webp" : ".png";
         File dir = ShareProvider.dir(c);
         File[] old = dir.listFiles();
-        if (old != null && old.length > 10) {
+        if (old != null && old.length > 40) {
             for (File f : old) {
                 //noinspection ResultOfMethodCallIgnored
                 f.delete();

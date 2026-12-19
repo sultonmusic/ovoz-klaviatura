@@ -57,7 +57,6 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     static final String KEY_AUTOFIX = "autofix";
     private static final String KEY_TR = "translate_to"; // "" = no translation
 
-    private static final int ROW_DP = 54;
     private static final int STRIP_DP = 48;
     private static final long FRESH_MS = 90_000;
 
@@ -138,11 +137,11 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         col.addView(strip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(STRIP_DP)));
 
         panel = new FrameLayout(this);
-        col.addView(panel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_DP * 3)));
+        col.addView(panel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(rowDp() * 3)));
 
         bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
-        col.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_DP)));
+        col.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(rowDp())));
 
         bubble = new TextView(this);
         bubble.setGravity(Gravity.CENTER);
@@ -178,6 +177,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             clips.refresh(); // a screenshot just taken shows up on the strip by itself
         }
         Updater.autoCheck(this, this::refreshSoon); // a newer build is fetched on Wi-Fi, by itself
+        applyNavBar();
         if (Codes.fresh() != null && looksLikeCodeField(info) && !isSecretField(info)) {
             insertCode(); // a verification code is waiting and this is the field for it
         }
@@ -330,16 +330,26 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         mode = m;
         hideBubble();
         // the functions panel takes the whole keyboard (no bottom key row): three roomy rows of tiles
-        boolean tools = m == Mode.TOOLS || m == Mode.LANGS;
+        boolean tools = m == Mode.TOOLS || m == Mode.LANGS || m == Mode.CLIPBOARD || m == Mode.SAVED
+                || m == Mode.SHOTS || m == Mode.EMOJI;
+        if (m != Mode.CLIPBOARD) {
+            picking = false;
+            picked.clear();
+        }
         if (m != Mode.LANGS) {
             addingLang = false;
         }
         bottom.setVisibility(tools ? View.GONE : View.VISIBLE);
         ViewGroup.LayoutParams plp = panel.getLayoutParams();
-        int ph = dp(ROW_DP * (tools ? 4 : 3));
+        int ph = dp(rowDp() * (tools ? 4 : 3));
         if (plp != null && plp.height != ph) {
             plp.height = ph;
             panel.setLayoutParams(plp);
+        }
+        ViewGroup.LayoutParams blp = bottom.getLayoutParams();
+        if (blp != null && blp.height != dp(rowDp())) {
+            blp.height = dp(rowDp());
+            bottom.setLayoutParams(blp);
         }
         panel.removeAllViews();
         letterKeys.clear();
@@ -396,7 +406,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             setMode(typing() ? Mode.TOOLS : Mode.LETTERS);
         });
         if (mode == Mode.TOOLS && left.getBackground() instanceof GradientDrawable) {
-            ((GradientDrawable) left.getBackground()).setColor(0xFF0D4A7A);
+            ((GradientDrawable) left.getBackground()).setColor(t.closeBg);
         }
         strip.addView(left, square(42));
 
@@ -500,7 +510,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 d.setBackgroundColor(t.divider);
                 center.addView(d, new LinearLayout.LayoutParams(dp(1), dp(20)));
             }
-            TextView tv = label(slots[i], 20, t.text);
+            TextView tv = label(slots[i], 18, t.text);
             if (i == 1) {
                 tv.setTypeface(Typeface.DEFAULT_BOLD);
             }
@@ -600,7 +610,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 float w = (k.equals("⇧") || k.equals("⌫")) ? special : letterW;
                 r.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, w));
             }
-            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_DP)));
+            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(rowDp())));
         }
         updateLetterLabels();
         return p;
@@ -610,17 +620,17 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         KeyView kv;
         switch (k) {
             case "⇧":
-                kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, 30);
+                kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, letterSp() * 0.85f);
                 shiftKey = kv;
                 break;
             case "⌫":
-                kv = new KeyView(this, t, k, "⌫", null, KeyView.Style.SPECIAL, 28);
+                kv = new KeyView(this, t, k, "⌫", null, KeyView.Style.SPECIAL, letterSp() * 0.8f);
                 break;
             default: {
                 String alt = altFor(k);
                 // Corner hints only for digits, like Gboard; other extras stay hidden.
                 String hint = alt != null && (Character.isDigit(alt.charAt(0)) || mode == Mode.SYMBOLS) ? alt : null;
-                kv = new KeyView(this, t, k, k, hint, KeyView.Style.LETTER, 36);
+                kv = new KeyView(this, t, k, k, hint, KeyView.Style.LETTER, letterSp());
                 if (mode == Mode.LETTERS) {
                     letterKeys.add(kv);
                 }
@@ -636,12 +646,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         KeyView sym = new KeyView(this, t, "123", mode == Mode.SYMBOLS ? "ABC" : "?123", null, KeyView.Style.SPECIAL, 18);
         sym.setPill(true);
         addBottom(sym, 1.5f);
-        addBottom(new KeyView(this, t, ",", ",", "☺", KeyView.Style.SPECIAL, 30), 1f);
+        addBottom(new KeyView(this, t, ",", ",", "☺", KeyView.Style.SPECIAL, letterSp() * 0.85f), 1f);
         addBottom(new KeyView(this, t, "🌐", "@globe", null, KeyView.Style.SPECIAL, 18), 1f);
-        addBottom(new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 17), 4.4f);
-        addBottom(new KeyView(this, t, ".", ".", null, KeyView.Style.SPECIAL, 32), 1f);
+        addBottom(new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 15), 4.4f);
+        addBottom(new KeyView(this, t, ".", ".", null, KeyView.Style.SPECIAL, letterSp() * 0.9f), 1f);
         if (!typing()) {
-            addBottom(new KeyView(this, t, "⌫", "⌫", null, KeyView.Style.SPECIAL, 26), 1.3f);
+            addBottom(new KeyView(this, t, "⌫", "⌫", null, KeyView.Style.SPECIAL, letterSp() * 0.75f), 1.3f);
         }
         KeyView enter = new KeyView(this, t, "↵", enterLabel(), null, KeyView.Style.ACCENT, 20);
         enter.setPill(true);
@@ -667,7 +677,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 {{"@image", "Skrinshotlar", "shots"}, {"@globe", "Tarjima tili → " + target, "tlang"},
                         {"@keyboard", "Tillar", "langs"},
                         {"@done", "Avto-tuzatish: " + (autoFixOn() ? "yoqiq" : "o‘chiq"), "autofix"},
-                        {"@settings", "Sozlamalar", "settings"}, {"@grid", "Boshqa klaviatura", "other"}}};
+                        {"@settings", "Sozlamalar", "settings"}, {"@grid", "Boshqa klaviatura", "other"}},
+                {{"@theme", "Mavzu: " + themeName(), "theme"},
+                        {"@size", "Harf: " + LETTER_NAME[letterIdx()], "lsize"},
+                        {"@height", "Tugma balandligi: " + ROW_NAME[rowIdx()], "rowh"},
+                        {"@phone", "Tebranish: " + (prefs().getBoolean("haptic", true) ? "yoqiq" : "o‘chiq"), "vibe"},
+                        {"@reset", "Standart holat", "reset"}, {"@settings", "Yangilanish, ruxsatlar", "settings"}}};
         final int pageW = getResources().getDisplayMetrics().widthPixels - dp(4);
         final HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
@@ -809,6 +824,29 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                     break;
                 case "langs":
                     setMode(Mode.LANGS);
+                    break;
+                case "theme": {
+                    String cur = prefs().getString("theme", "dark");
+                    prefs().edit().putString("theme", cur.equals("dark") ? "light" : cur.equals("light") ? "auto" : "dark").apply();
+                    rebuildUi();
+                    break;
+                }
+                case "lsize":
+                    prefs().edit().putInt("letter_size", (letterIdx() + 1) % LETTER_SP.length).apply();
+                    setMode(Mode.TOOLS);
+                    flash("Harf o‘lchami: " + LETTER_NAME[letterIdx()]);
+                    break;
+                case "rowh":
+                    prefs().edit().putInt("row_height", (rowIdx() + 1) % ROW_HEIGHTS.length).apply();
+                    rebuildUi();
+                    break;
+                case "vibe":
+                    prefs().edit().putBoolean("haptic", !prefs().getBoolean("haptic", true)).apply();
+                    setMode(Mode.TOOLS);
+                    break;
+                case "reset":
+                    prefs().edit().remove("theme").remove("letter_size").remove("row_height").remove("haptic").apply();
+                    rebuildUi();
                     break;
                 case "autofix":
                     prefs().edit().putBoolean(KEY_AUTOFIX, !autoFixOn()).apply();
@@ -988,6 +1026,112 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     /** The newest screenshots in a row (or the button that asks for permission to see them). */
+    private boolean picking;
+    private final List<Clips.Shot> picked = new ArrayList<>();
+    private static final int MAX_PICK = 10;
+
+    private int pickedIndex(Clips.Shot s) {
+        for (int i = 0; i < picked.size(); i++) {
+            if (picked.get(i).uri.equals(s.uri)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void togglePick(Clips.Shot s) {
+        int i = pickedIndex(s);
+        if (i >= 0) {
+            picked.remove(i);
+        } else if (picked.size() < MAX_PICK) {
+            picked.add(s);
+        } else {
+            flash("Eng ko‘pi bilan 10 ta rasm");
+        }
+        if (picked.isEmpty()) {
+            picking = false;
+        }
+    }
+
+    /** Sends the chosen pictures one after another (a field takes one picture per step). */
+    private void insertShots(List<Clips.Shot> shots) {
+        picking = false;
+        picked.clear();
+        if (shots.isEmpty()) {
+            return;
+        }
+        if (shots.size() == 1) {
+            insertShot(shots.get(0));
+            return;
+        }
+        flash("Rasmlar tayyorlanmoqda…");
+        new Thread(() -> {
+            List<Uri> uris = new ArrayList<>();
+            List<String> mimes = new ArrayList<>();
+            for (Clips.Shot sh : shots) {
+                try {
+                    uris.add(clips.share(sh));
+                    mimes.add(sh.mime);
+                } catch (Exception ignored) {
+                    // skip this one
+                }
+            }
+            ui.post(() -> commitImages(uris, mimes));
+        }, "ovoz-shots-send").start();
+    }
+
+    private static boolean acceptsImage(EditorInfo info, String mime) {
+        if (info != null && info.contentMimeTypes != null) {
+            for (String m : info.contentMimeTypes) {
+                if (ClipDescription.compareMimeTypes(mime, m)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void commitImages(List<Uri> uris, List<String> mimes) {
+        if (uris.isEmpty()) {
+            flash("Rasmlarni ochib bo‘lmadi");
+            return;
+        }
+        if (acceptsImage(getCurrentInputEditorInfo(), mimes.get(0)) && getCurrentInputConnection() != null) {
+            sendNextImage(uris, mimes, 0, 0);
+            return;
+        }
+        // The field takes no pictures: all of them go on the clipboard for the app's own Paste.
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            ClipData d = new ClipData("Skrinshotlar", new String[]{mimes.get(0)}, new ClipData.Item(uris.get(0)));
+            for (int i = 1; i < uris.size(); i++) {
+                d.addItem(new ClipData.Item(uris.get(i)));
+            }
+            cm.setPrimaryClip(d);
+            flash(uris.size() + " ta rasm nusxalandi — ilovada «Qo‘yish»ni bosing");
+        }
+    }
+
+    private void sendNextImage(List<Uri> uris, List<String> mimes, int i, int okCount) {
+        if (i >= uris.size()) {
+            flash(okCount + " ta rasm qo‘yildi");
+            if (mode != Mode.LETTERS) {
+                setMode(Mode.LETTERS);
+            }
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        boolean ok = false;
+        if (ic != null) {
+            InputContentInfo content = new InputContentInfo(uris.get(i),
+                    new ClipDescription("Skrinshot", new String[]{mimes.get(i)}));
+            ok = ic.commitContent(content, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null);
+        }
+        flash("Rasm " + (i + 1) + "/" + uris.size());
+        final int done = okCount + (ok ? 1 : 0);
+        ui.postDelayed(() -> sendNextImage(uris, mimes, i + 1, done), 900);
+    }
+
     private void addShotsRow(LinearLayout parent) {
         if (!clips.canReadImages()) {
             LinearLayout v = new LinearLayout(this);
@@ -1009,6 +1153,42 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             parent.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(90)));
             return;
         }
+        // hold a picture to start choosing: up to 10 at once, then "Yuborish"
+        parent.addView(label("Skrinshotlar · rasmni bosib turing: bir nechtasini tanlash (10 tagacha)", 12, t.hint),
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24)));
+        final LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER);
+        bar.setVisibility(View.GONE);
+        final TextView send = label("Yuborish (0)", 14, t.onAccent);
+        send.setBackground(roundBg(t.accent, dp(18)));
+        send.setPadding(dp(18), 0, dp(18), 0);
+        final TextView cancel = label("Bekor qilish", 14, t.text);
+        cancel.setBackground(roundBg(t.key, dp(18)));
+        cancel.setPadding(dp(18), 0, dp(18), 0);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        bl.setMargins(dp(4), dp(2), dp(4), dp(2));
+        bar.addView(send, bl);
+        bar.addView(cancel, bl);
+        parent.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final List<Runnable> refresh = new ArrayList<>();
+        final Runnable update = () -> {
+            bar.setVisibility(picking ? View.VISIBLE : View.GONE);
+            send.setText("Yuborish (" + picked.size() + ")");
+            for (Runnable r : refresh) {
+                r.run();
+            }
+        };
+        send.setOnClickListener(v -> {
+            haptic(v);
+            insertShots(new ArrayList<>(picked));
+        });
+        cancel.setOnClickListener(v -> {
+            haptic(v);
+            picking = false;
+            picked.clear();
+            update.run();
+        });
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
@@ -1016,24 +1196,50 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         row.setPadding(dp(4), dp(4), dp(4), dp(6));
         hs.addView(row);
         new Thread(() -> {
-            List<Clips.Shot> shots = clips.screenshots(12);
+            List<Clips.Shot> shots = clips.screenshots(24);
             ui.post(() -> {
                 if (shots.isEmpty()) {
                     row.addView(label("Skrinshotlar topilmadi", 14, t.hint),
                             new LinearLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.MATCH_PARENT));
                 }
                 for (Clips.Shot s : shots) {
+                    FrameLayout cell = new FrameLayout(this);
                     ImageView img = new ImageView(this);
                     img.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     img.setClipToOutline(true);
                     img.setBackground(roundBg(t.key, dp(10)));
+                    TextView tick = label("✓", 14, t.onAccent);
+                    tick.setBackground(roundBg(t.accent, dp(12)));
+                    tick.setVisibility(View.GONE);
                     img.setOnClickListener(v -> {
                         haptic(v);
-                        insertShot(s);
+                        if (picking) {
+                            togglePick(s);
+                            update.run();
+                        } else {
+                            insertShot(s);
+                        }
                     });
+                    img.setOnLongClickListener(v -> {
+                        haptic(v);
+                        picking = true;
+                        togglePick(s);
+                        update.run();
+                        return true;
+                    });
+                    refresh.add(() -> {
+                        boolean on = pickedIndex(s) >= 0;
+                        tick.setVisibility(on ? View.VISIBLE : View.GONE);
+                        img.setAlpha(on ? 0.55f : 1f);
+                    });
+                    cell.addView(img, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                    FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP | Gravity.END);
+                    tl.setMargins(0, dp(4), dp(4), 0);
+                    cell.addView(tick, tl);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(112));
                     lp.setMargins(dp(4), 0, dp(4), 0);
-                    row.addView(img, lp);
+                    row.addView(cell, lp);
                     new Thread(() -> {
                         Bitmap b = clips.thumbnail(s.uri, dp(160));
                         if (b != null) {
@@ -1041,6 +1247,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                         }
                     }, "ovoz-thumb").start();
                 }
+                update.run();
             });
         }, "ovoz-shots").start();
         parent.addView(hs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1075,7 +1282,18 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             }
             list.addView(r);
         }
-        return sv;
+        // the bottom key row is gone, so the emoji list has its own backspace
+        FrameLayout box = new FrameLayout(this);
+        box.addView(sv);
+        View del = circle("⌫", 20, false);
+        del.setOnClickListener(v -> {
+            haptic(v);
+            deleteOne();
+        });
+        FrameLayout.LayoutParams dl = new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.BOTTOM | Gravity.END);
+        dl.setMargins(0, 0, dp(10), dp(10));
+        box.addView(del, dl);
+        return box;
     }
 
     // ---- the languages that are switched on ---------------------------------------------
@@ -1949,6 +2167,41 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         return true;
     }
 
+    // ---- look: theme, navigation bar, rebuilding -----------------------------------------
+
+    private String themeName() {
+        String m = prefs().getString("theme", "dark");
+        return m.equals("light") ? "Oq" : m.equals("auto") ? "Avto" : "Qora";
+    }
+
+    /** Builds the whole keyboard again (a new theme or key height needs it), staying on the functions panel. */
+    private void rebuildUi() {
+        View v = onCreateInputView();
+        setInputView(v);
+        applyNavBar();
+    }
+
+    /** The phone's bottom bar (back / home) takes the keyboard's colour, black or white. */
+    private void applyNavBar() {
+        try {
+            android.app.Dialog d = getWindow();
+            android.view.Window w = d == null ? null : d.getWindow();
+            if (w == null || t == null) {
+                return;
+            }
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            w.setNavigationBarColor(t.bg);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                View dec = w.getDecorView();
+                int f = dec.getSystemUiVisibility();
+                f = t.dark ? (f & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR) : (f | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                dec.setSystemUiVisibility(f);
+            }
+        } catch (Exception ignored) {
+            // some phones do not let a keyboard colour that bar
+        }
+    }
+
     // ---- translation languages in the functions strip ----------------------------------
 
     /** The language to translate into: EN → RU → UZ → TJ → EN … */
@@ -1972,7 +2225,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private View toolButton(String icon, String badge, View.OnClickListener click, View.OnLongClickListener hold) {
         FrameLayout f = new FrameLayout(this);
         ImageView iv = new ImageView(this);
-        iv.setImageDrawable(Icons.drawable(icon, 0xFFC4C7CC));
+        iv.setImageDrawable(Icons.drawable(icon, t.icon));
         f.addView(iv, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
         if (badge != null) {
             TextView b = label(badge, 10, t.accent);
@@ -2329,7 +2582,31 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void haptic(View v) {
+        if (!prefs().getBoolean("haptic", true)) {
+            return;
+        }
         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+    }
+
+    private static final int[] LETTER_SP = {24, 30, 36, 42};
+    private static final String[] LETTER_NAME = {"Kichik", "O‘rta", "Katta", "Juda katta"};
+    private static final int[] ROW_HEIGHTS = {48, 54, 60};
+    private static final String[] ROW_NAME = {"Past", "O‘rta", "Baland"};
+
+    private int letterIdx() {
+        return Math.max(0, Math.min(LETTER_SP.length - 1, prefs().getInt("letter_size", 1)));
+    }
+
+    private float letterSp() {
+        return LETTER_SP[letterIdx()];
+    }
+
+    private int rowIdx() {
+        return Math.max(0, Math.min(ROW_HEIGHTS.length - 1, prefs().getInt("row_height", 1)));
+    }
+
+    private int rowDp() {
+        return ROW_HEIGHTS[rowIdx()];
     }
 
     private int dp(float v) {
