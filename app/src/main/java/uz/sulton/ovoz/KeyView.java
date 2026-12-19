@@ -136,7 +136,7 @@ final class KeyView extends View {
         float y = r.centerY() - (fm.ascent + fm.descent) / 2f;
         String s = text;
         float max = r.width() - 4 * density;
-        if (label.measureText(s) > max && s.length() > 1) {
+        if (label.measureText(s) > max && !s.isEmpty()) { // a wide letter at the big size shrinks to fit its key
             float old = label.getTextSize();
             label.setTextSize(old * max / label.measureText(s));
             fm = label.getFontMetrics();

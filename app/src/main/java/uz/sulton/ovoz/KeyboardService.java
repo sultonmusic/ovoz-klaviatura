@@ -493,7 +493,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 d.setBackgroundColor(t.divider);
                 center.addView(d, new LinearLayout.LayoutParams(dp(1), dp(20)));
             }
-            TextView tv = label(slots[i], 17, t.text);
+            TextView tv = label(slots[i], 20, t.text);
             if (i == 1) {
                 tv.setTypeface(Typeface.DEFAULT_BOLD);
             }
@@ -603,17 +603,17 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         KeyView kv;
         switch (k) {
             case "⇧":
-                kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, 22);
+                kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, 30);
                 shiftKey = kv;
                 break;
             case "⌫":
-                kv = new KeyView(this, t, k, "⌫", null, KeyView.Style.SPECIAL, 20);
+                kv = new KeyView(this, t, k, "⌫", null, KeyView.Style.SPECIAL, 28);
                 break;
             default: {
                 String alt = altFor(k);
                 // Corner hints only for digits, like Gboard; other extras stay hidden.
                 String hint = alt != null && (Character.isDigit(alt.charAt(0)) || mode == Mode.SYMBOLS) ? alt : null;
-                kv = new KeyView(this, t, k, k, hint, KeyView.Style.LETTER, 24);
+                kv = new KeyView(this, t, k, k, hint, KeyView.Style.LETTER, 36);
                 if (mode == Mode.LETTERS) {
                     letterKeys.add(kv);
                 }
@@ -626,15 +626,15 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
 
     private void buildBottom() {
         bottom.removeAllViews();
-        KeyView sym = new KeyView(this, t, "123", mode == Mode.SYMBOLS ? "ABC" : "?123", null, KeyView.Style.SPECIAL, 15);
+        KeyView sym = new KeyView(this, t, "123", mode == Mode.SYMBOLS ? "ABC" : "?123", null, KeyView.Style.SPECIAL, 18);
         sym.setPill(true);
         addBottom(sym, 1.5f);
-        addBottom(new KeyView(this, t, ",", ",", "☺", KeyView.Style.SPECIAL, 20), 1f);
+        addBottom(new KeyView(this, t, ",", ",", "☺", KeyView.Style.SPECIAL, 30), 1f);
         addBottom(new KeyView(this, t, "🌐", "@globe", null, KeyView.Style.SPECIAL, 18), 1f);
-        addBottom(new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 14), 4.4f);
-        addBottom(new KeyView(this, t, ".", ".", null, KeyView.Style.SPECIAL, 22), 1f);
+        addBottom(new KeyView(this, t, "space", lang.label, null, KeyView.Style.LETTER, 17), 4.4f);
+        addBottom(new KeyView(this, t, ".", ".", null, KeyView.Style.SPECIAL, 32), 1f);
         if (!typing()) {
-            addBottom(new KeyView(this, t, "⌫", "⌫", null, KeyView.Style.SPECIAL, 18), 1.3f);
+            addBottom(new KeyView(this, t, "⌫", "⌫", null, KeyView.Style.SPECIAL, 26), 1.3f);
         }
         KeyView enter = new KeyView(this, t, "↵", enterLabel(), null, KeyView.Style.ACCENT, 20);
         enter.setPill(true);
@@ -657,46 +657,52 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 {"@star", "Saqlanganlar", "saved"},
                 {"@save", "Matnni saqlash", "savecur"}, {"@settings", "Sozlamalar", "settings"},
                 {"@globe", "Tarjima tili → " + Translator.label(trTarget()), "tlang"}};
-        for (int row = 0; row < 3; row++) {
+        // pills in two columns, like Gboard's menu: icon, name, and an arrow when it opens a list
+        for (int row = 0; row < 5; row++) {
             LinearLayout r = new LinearLayout(this);
             r.setOrientation(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < 3; c++) {
-                String[] tile = tiles[row * 3 + c];
-                if (tile[2].isEmpty()) {
+            for (int c = 0; c < 2; c++) {
+                int idx = row * 2 + c;
+                if (idx >= tiles.length || tiles[idx][2].isEmpty()) {
                     r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
                     continue;
                 }
+                String[] tile = tiles[idx];
                 r.addView(tile(tile[0], tile[1], tile[2]), new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.MATCH_PARENT, 1));
             }
-            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(68)));
+            p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
         }
         return p;
     }
 
     private View tile(String icon, String text, String action) {
         LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        v.setGravity(Gravity.CENTER);
+        v.setOrientation(LinearLayout.HORIZONTAL);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setPadding(dp(14), 0, dp(8), 0);
         boolean on = action.equals("vtr") && !translateTo.isEmpty();
-        v.setBackground(roundBg(on ? t.accent : t.key, dp(12)));
+        v.setBackground(roundBg(on ? t.accent : t.key, dp(20)));
         LinearLayout.LayoutParams m = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
         v.setLayoutParams(m);
-        View i;
-        if (icon.startsWith("@")) {
-            ImageView iv = new ImageView(this);
-            iv.setImageDrawable(Icons.drawable(icon.substring(1), on ? t.onAccent : t.text));
-            i = iv;
-            v.addView(i, new LinearLayout.LayoutParams(dp(26), dp(30)));
-        } else {
-            i = label(icon, 20, on ? t.onAccent : t.text);
-            v.addView(i, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+        int fg = on ? t.onAccent : t.text;
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(Icons.drawable(icon.startsWith("@") ? icon.substring(1) : "close", fg));
+        v.addView(iv, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        TextView l = label(text, 13, fg);
+        l.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        l.setPadding(dp(10), 0, dp(2), 0);
+        v.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        if (action.equals("clip") || action.equals("shots") || action.equals("emoji") || action.equals("saved")) {
+            ImageView ch = new ImageView(this);
+            ch.setImageDrawable(Icons.drawable("chevron", on ? t.onAccent : t.hint));
+            v.addView(ch, new LinearLayout.LayoutParams(dp(20), dp(20)));
         }
-        TextView l = label(text, 11, on ? t.onAccent : t.hint);
-        v.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)));
         FrameLayout wrap = new FrameLayout(this);
-        wrap.setPadding(dp(3), dp(3), dp(3), dp(3));
+        wrap.setPadding(dp(2), dp(2), dp(2), dp(2));
         wrap.addView(v);
         v.setOnClickListener(x -> {
             haptic(x);
