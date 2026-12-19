@@ -201,13 +201,16 @@ final class Icons {
                 rr(c, p, 8, 13, 16, 20, 1);
                 break;
             case "settings":
-                line(c, p, 4, 7, 20, 7, 4, 12, 20, 12, 4, 17, 20, 17);
-                Paint.Style old = p.getStyle();
-                p.setStyle(Paint.Style.FILL_AND_STROKE);
-                c.drawCircle(15, 7, 2.2f, p);
-                c.drawCircle(9, 12, 2.2f, p);
-                c.drawCircle(16, 17, 2.2f, p);
-                p.setStyle(old);
+                // three sliders: line broken around a ring-shaped knob
+                line(c, p, 4, 7, 12.4f, 7);
+                line(c, p, 17.6f, 7, 20, 7);
+                line(c, p, 4, 12, 6.4f, 12);
+                line(c, p, 11.6f, 12, 20, 12);
+                line(c, p, 4, 17, 11.4f, 17);
+                line(c, p, 16.6f, 17, 20, 17);
+                c.drawCircle(15, 7, 2.6f, p);
+                c.drawCircle(9, 12, 2.6f, p);
+                c.drawCircle(14, 17, 2.6f, p);
                 break;
             default:
                 c.drawCircle(12, 12, 3, p);

@@ -167,10 +167,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         int cls = info.inputType & EditorInfo.TYPE_MASK_CLASS;
         boolean numeric = cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE
                 || cls == EditorInfo.TYPE_CLASS_DATETIME;
+        numericField = numeric;
+        sym2 = false;
         if (numeric) {
             mode = Mode.SYMBOLS;
-        } else if (mode != Mode.VOICE) {
-            mode = Mode.LETTERS;
+        } else {
+            mode = Mode.LETTERS; // always the letter keys when the keyboard opens (mic runs on them too)
         }
         if (root != null) {
             setMode(mode);
@@ -386,7 +388,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 panel.addView(emojiPanel());
                 break;
             case SYMBOLS:
-                panel.addView(trWrap(keysPanel(Lang.SYMBOLS)));
+                panel.addView(trWrap(keysPanel(sym2 ? Lang.SYMBOLS2 : Lang.SYMBOLS)));
                 break;
             default:
                 panel.addView(trWrap(keysPanel(lang.rows)));
@@ -425,15 +427,13 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         center.setGravity(Gravity.CENTER);
         strip.addView(center, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
-        View mic = circle(trActive ? "@done" : "@mic", 18, mode == Mode.VOICE || trActive);
+        View mic = circle(trActive ? "@done" : "@mic", 18,
+                mode == Mode.VOICE || trActive || Recognizer.get().isRunning() || busy);
         mic.setOnClickListener(v -> {
             haptic(v);
             if (trActive) {
                 trCommit(); // put the translation into the field
                 return;
-            }
-            if (mode != Mode.VOICE) {
-                setMode(Mode.VOICE);
             }
             toggleMic();
         });
@@ -479,6 +479,16 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             tv.setTypeface(Typeface.DEFAULT_BOLD);
             center.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        if (typing() && !trActive && (Recognizer.get().isRunning() || busy)) {
+            // dictating: the words run across the top bar like a tape, newest on the right
+            status = label("", 16, t.text);
+            status.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+            status.setEllipsize(TextUtils.TruncateAt.START);
+            center.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            refreshVoiceUi();
             return;
         }
         InputConnection ic = getCurrentInputConnection();
@@ -617,7 +627,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             r.setOrientation(LinearLayout.HORIZONTAL);
             int specials = 0;
             for (String k : row) {
-                if (k.equals("⇧") || k.equals("⌫")) {
+                if (isWide(k)) {
                     specials++;
                 }
             }
@@ -625,7 +635,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             float letterW = (total - specials * special) / letters;
             for (String k : row) {
                 KeyView kv = makeKey(k);
-                float w = (k.equals("⇧") || k.equals("⌫")) ? special : letterW;
+                float w = isWide(k) ? special : letterW;
                 r.addView(kv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, w));
             }
             p.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(rowDp())));
@@ -634,9 +644,17 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         return p;
     }
 
+    private static boolean isWide(String k) {
+        return k.equals("⇧") || k.equals("⌫") || k.equals("=\\<") || k.equals("?123");
+    }
+
     private KeyView makeKey(String k) {
         KeyView kv;
         switch (k) {
+            case "=\\<":
+            case "?123":
+                kv = new KeyView(this, t, k, k, null, KeyView.Style.SPECIAL, 16);
+                break;
             case "⇧":
                 kv = new KeyView(this, t, k, "⇧", null, KeyView.Style.SPECIAL, letterSp() * 0.85f);
                 shiftKey = kv;
@@ -702,7 +720,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                         {"@phone", "Tebranish: " + (prefs().getBoolean("haptic", true) ? "yoqiq" : "o‘chiq"), "vibe"},
                         {"@reset", "Standart holat", "reset"}, {"@settings", "Yangilanish, ruxsatlar", "settings"}}};
         final int pageW = getResources().getDisplayMetrics().widthPixels - dp(4);
-        final HorizontalScrollView hs = new HorizontalScrollView(this);
+        final HorizontalScrollView hs = new HorizontalScrollView(this) {
+            @Override
+            public void fling(int velocityX) {
+                // no free fling: a swipe moves exactly one page
+            }
+        };
         hs.setHorizontalScrollBarEnabled(false);
         hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout all = new LinearLayout(this);
@@ -749,31 +772,27 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 }
             }
         };
-        final Runnable snap = () -> {
-            if (touching[0]) {
-                return;
-            }
-            int page = Math.max(0, Math.min(pages.length - 1, Math.round(hs.getScrollX() / (float) pageW)));
-            if (hs.getScrollX() != page * pageW) {
-                hs.smoothScrollTo(page * pageW, 0);
-            }
-        };
+        final int[] startPage = {0};
         hs.setOnTouchListener((v, ev) -> {
             int a = ev.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
                 touching[0] = true;
+                startPage[0] = Math.max(0, Math.min(pages.length - 1, Math.round(hs.getScrollX() / (float) pageW)));
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 touching[0] = false;
-                v.removeCallbacks(snap);
-                v.postDelayed(snap, 140);
+                int dx = hs.getScrollX() - startPage[0] * pageW;
+                int dest = startPage[0];
+                if (dx > pageW / 10) {
+                    dest++;
+                } else if (dx < -pageW / 10) {
+                    dest--;
+                }
+                final int tp = Math.max(0, Math.min(pages.length - 1, dest));
+                v.post(() -> hs.smoothScrollTo(tp * pageW, 0));
             }
             return false;
         });
-        hs.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-            paint.run();
-            v.removeCallbacks(snap);
-            v.postDelayed(snap, 140);
-        });
+        hs.setOnScrollChangeListener((v, x, y, ox, oy) -> paint.run());
         paint.run();
         return p;
     }
@@ -828,7 +847,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 case "vtr":
                     setTranslateTo(translateTo.isEmpty() ? trTarget() : "");
                     if (!translateTo.isEmpty()) {
-                        setMode(Mode.VOICE);
+                        setMode(Mode.LETTERS);
                         toggleMic();
                     } else {
                         setMode(Mode.TOOLS);
@@ -1657,7 +1676,16 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
                 return;
             }
             case "123":
+                sym2 = false;
                 setMode(mode == Mode.SYMBOLS ? Mode.LETTERS : Mode.SYMBOLS);
+                return;
+            case "=\\<":
+                sym2 = true;
+                setMode(Mode.SYMBOLS);
+                return;
+            case "?123":
+                sym2 = false;
+                setMode(Mode.SYMBOLS);
                 return;
             case "🌐": {
                 // tap the globe: next language
@@ -1669,6 +1697,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             }
             case "space":
                 space();
+                if (mode == Mode.SYMBOLS && !numericField) {
+                    sym2 = false;
+                    setMode(Mode.LETTERS); // a space on the symbol keys brings the letters back
+                }
                 return;
             case "↵":
                 enter();
@@ -2247,6 +2279,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     private TextView trField;
     private TextView trResult;
     private final Runnable trRun = this::trTranslate;
+    private boolean trStale;
+    private boolean sym2;
+    private boolean numericField;
+    private String tickerText = "";
 
     private static String langName(String code) {
         switch (code) {
@@ -2352,13 +2388,15 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
     }
 
     private void trChanged() {
-        trResultText = "";
+        trStale = true;
         trSeq++;
-        trShow();
         ui.removeCallbacks(trRun);
-        if (trBuf.toString().trim().length() > 0) {
-            ui.postDelayed(trRun, 700); // translate once the typing pauses
+        if (trBuf.toString().trim().isEmpty()) {
+            trResultText = "";
+        } else {
+            ui.postDelayed(trRun, 120); // live: translated on (almost) every letter; the old result stays until the new one lands
         }
+        trShow();
     }
 
     private void trTranslate() {
@@ -2371,6 +2409,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         final String to = trTarget();
         if (from.equals(to)) {
             trResultText = text;
+            trStale = false;
             trShow();
             return;
         }
@@ -2379,6 +2418,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
             public void ok(String r) {
                 if (seq == trSeq && trActive) {
                     trResultText = r;
+                    trStale = false;
                     trShow();
                 }
             }
@@ -2398,7 +2438,7 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (trBuf.toString().trim().isEmpty()) {
             return;
         }
-        if (!trResultText.isEmpty()) {
+        if (!trResultText.isEmpty() && !trStale) {
             trInsert(trResultText);
             return;
         }
@@ -2652,7 +2692,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         if (preview != null) {
             preview.setText("");
         }
+        tickerText = "";
         r.start(this, lang, this);
+        if (mode != Mode.VOICE) {
+            buildStrip();
+            refreshStrip();
+        }
         refreshVoiceUi();
     }
 
@@ -2673,6 +2718,10 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         String text = fixDictation(join(committed, partial));
         if (preview != null) {
             preview.setText(text);
+        }
+        tickerText = text;
+        if (status != null && mode != Mode.VOICE && !text.isEmpty()) {
+            status.setText(text);
         }
         if (!translateTo.isEmpty()) {
             return; // the translation goes in at the end
@@ -2750,8 +2799,12 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         }
         composing = false;
         refreshVoiceUi();
-        if (status != null && text.isEmpty()) {
-            status.setText("Hech narsa eshitilmadi — yana urinib ko‘ring");
+        if (text.isEmpty()) {
+            if (status != null) {
+                status.setText("Hech narsa eshitilmadi — yana urinib ko‘ring");
+            } else {
+                flash("Hech narsa eshitilmadi");
+            }
         }
     }
 
@@ -2765,6 +2818,8 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         refreshVoiceUi();
         if (status != null) {
             status.setText("Xato: " + message);
+        } else {
+            flash("Xato: " + message);
         }
     }
 
@@ -2782,6 +2837,25 @@ public class KeyboardService extends InputMethodService implements Recognizer.Li
         boolean on = Recognizer.get().isRunning();
         if (micButton != null) {
             micButton.setActive(on);
+        }
+        if (mode != Mode.VOICE) {
+            if (!on && !busy) { // finished: the bar goes back to suggestions
+                status = null;
+                buildStrip();
+                refreshStrip();
+                return;
+            }
+            if (busy && !on) {
+                status.setText("Yakunlanmoqda…");
+                status.setTextColor(t.hint);
+            } else if (tickerText.isEmpty()) {
+                status.setText("Gapiring… · " + lang.label);
+                status.setTextColor(t.hint);
+            } else {
+                status.setText(tickerText);
+                status.setTextColor(t.text);
+            }
+            return;
         }
         String tr = translateTo.isEmpty() ? "" : " → " + Translator.label(translateTo);
         if (on) {

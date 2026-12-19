@@ -38,7 +38,13 @@ public enum Lang {
     public static final String[][] SYMBOLS = {
             {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
             {"@", "#", "№", "%", "&", "-", "+", "(", ")", "/"},
-            {"=", "*", "\"", "'", ":", ";", "!", "?", "_", "⌫"}};
+            {"=\\<", "*", "\"", "'", ":", ";", "!", "?", "_", "⌫"}};
+
+    /** The second page of symbols, reached with the "=\\<" key (and left with "?123"). */
+    public static final String[][] SYMBOLS2 = {
+            {"~", "`", "|", "•", "√", "π", "÷", "×", "§", "Δ"},
+            {"£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"},
+            {"?123", "%", "©", "®", "™", "✓", "[", "]", "⌫"}};
 
     public static final Map<String, String> SYMBOL_ALTS = new HashMap<>();
 
